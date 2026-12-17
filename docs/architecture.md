@@ -35,7 +35,8 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - **Dependency Resolution:** `settings.gradle.kts` resolves Google Maven (`google()`), Google's public Maven Central mirror (`maven-central.storage-download.googleapis.com/maven2`), and `mavenCentral()` fallback.
 
 ## Concurrency & Safety Contracts
-- All async state transitions and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`) so superseded operations never overwrite newer state.
+- All async state transitions and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
+- `AppShellViewModel` serializes theme persistence reads and writes under a single `Mutex` (`storageMutex`) and validates write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user toggles with stale reads.
 - Cold launch holds a dark glare-free backdrop (`!isSettingsLoaded`, matched by XML windowBackground `#0B0F14`) until persisted preferences resolve, preventing light/dark startup flash.
 - All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`) and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
 - Drive Mode never opens the microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).

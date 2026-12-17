@@ -111,12 +111,12 @@ class AppShellStateMachine(
     }
 
     /**
-     * Toggles between [ThemeMode.DARK] and [ThemeMode.LIGHT] and returns the active [ThemeMode].
+     * Toggles between [ThemeMode.DARK] and [ThemeMode.LIGHT] and returns the updated [AppShellState].
      */
     @Synchronized
-    fun toggleTheme(): ThemeMode {
+    fun toggleTheme(): AppShellState {
         val next = _state.value.themeMode.toggled()
         setTheme(next)
-        return next
+        return _state.value
     }
 }

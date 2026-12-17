@@ -54,7 +54,7 @@ class AppShellStateMachineTest {
         val pendingLoadToken = machine.beginSettingsLoad()
 
         val toggled = machine.toggleTheme()
-        assertEquals(ThemeMode.LIGHT, toggled)
+        assertEquals(ThemeMode.LIGHT, toggled.themeMode)
         assertTrue(machine.current.isSettingsLoaded)
         assertEquals(ThemeMode.LIGHT, machine.current.themeMode)
         val genAfterToggle = machine.current.generation

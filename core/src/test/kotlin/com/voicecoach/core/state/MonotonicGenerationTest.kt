@@ -37,4 +37,19 @@ class MonotonicGenerationTest {
         assertTrue(gate.isCurrent(second))
         assertFalse(gate.isCurrent(3L))
     }
+
+    @Test
+    fun maxLongBoundaryWrapsSafelyToPositiveOneWithoutNegativeOverflow() {
+        val gate = MonotonicGeneration(initial = Long.MAX_VALUE - 1L)
+
+        val maxToken = gate.next()
+        assertEquals(Long.MAX_VALUE, maxToken)
+        assertTrue(gate.isCurrent(maxToken))
+
+        val wrappedToken = gate.next()
+        assertEquals(1L, wrappedToken)
+        assertTrue(wrappedToken > 0L)
+        assertFalse(gate.isCurrent(maxToken))
+        assertTrue(gate.isCurrent(wrappedToken))
+    }
 }
