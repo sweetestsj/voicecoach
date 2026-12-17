@@ -26,6 +26,7 @@ data class DriveSessionState(
     val currentStepIndex: Int = 0,
     val selectedVoiceFeel: VoiceFeel? = null,
     val sessionGeneration: Long = 0L,
+    val stepGeneration: Long = 0L,
     val stateRevision: Long = 0L,
 ) {
     val currentStep: DrillStep?
@@ -47,11 +48,14 @@ data class DriveSessionState(
  * Pure thread-safe state machine governing Drive Mode playback steps, pause/resume,
  * steering-wheel skips, and Post-Drive 1-Tap Check-In ([VoiceFeel]).
  *
- * Every session and async step-completion callback is guarded by [MonotonicGeneration] (`gen++`)
- * so stale callbacks from superseded sessions or skipped steps are ignored.
+ * Every session and step activation carries independent monotonic generation tokens
+ * (`sessionGeneration` and `stepGeneration`, `gen++`) so stale async callbacks from
+ * superseded sessions, `skipNext` → `skipPrev` ABA visits, or `pause` → `resume` cycles
+ * are always rejected.
  */
 class DriveSessionStateMachine {
     private val sessionGen = MonotonicGeneration(0L)
+    private val stepGen = MonotonicGeneration(0L)
     private val revisionGen = MonotonicGeneration(0L)
 
     private val _state = MutableStateFlow(DriveSessionState())
@@ -74,13 +78,15 @@ class DriveSessionStateMachine {
             currentStepIndex = 0,
             selectedVoiceFeel = null,
             sessionGeneration = token,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return token
     }
 
     /**
-     * Pauses an active session. Ignores stale [expectedSessionGen] tokens and non-active states.
+     * Pauses an active session and advances [DriveSessionState.stepGeneration] so any in-flight
+     * pre-pause step callback is invalidated. Ignores stale [expectedSessionGen] tokens.
      */
     @Synchronized
     fun pause(expectedSessionGen: Long? = null): Boolean {
@@ -89,13 +95,15 @@ class DriveSessionStateMachine {
         if (prev.status != DriveSessionStatus.ACTIVE) return false
         _state.value = prev.copy(
             status = DriveSessionStatus.PAUSED,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
     }
 
     /**
-     * Resumes a paused session. Ignores stale [expectedSessionGen] tokens and non-paused states.
+     * Resumes a paused session with a fresh [DriveSessionState.stepGeneration].
+     * Ignores stale [expectedSessionGen] tokens and non-paused states.
      */
     @Synchronized
     fun resume(expectedSessionGen: Long? = null): Boolean {
@@ -104,6 +112,7 @@ class DriveSessionStateMachine {
         if (prev.status != DriveSessionStatus.PAUSED) return false
         _state.value = prev.copy(
             status = DriveSessionStatus.ACTIVE,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
@@ -122,27 +131,38 @@ class DriveSessionStateMachine {
     }
 
     /**
-     * Advances automatically when async playback of [expectedStepIndex] completes for [expectedSessionGen].
-     * Rejects stale generation tokens, mismatched step indices (e.g. already skipped), or non-active states.
+     * Advances automatically when async playback of [expectedStepIndex] completes for
+     * [expectedSessionGen] and [expectedStepGen].
+     *
+     * Rejects stale session tokens, stale step tokens (preventing `skipNext` → `skipPrev` and
+     * `pause` → `resume` ABA races), mismatched step indices, or non-active states.
      * Completes the session when the final step finishes.
      */
     @Synchronized
-    fun advanceStep(expectedSessionGen: Long, expectedStepIndex: Int): Boolean {
+    fun advanceStep(
+        expectedSessionGen: Long,
+        expectedStepGen: Long,
+        expectedStepIndex: Int,
+    ): Boolean {
         if (!sessionGen.isCurrent(expectedSessionGen)) return false
+        if (!stepGen.isCurrent(expectedStepGen)) return false
         val prev = _state.value
         val plan = prev.routine ?: return false
         if (prev.status != DriveSessionStatus.ACTIVE) return false
         if (prev.currentStepIndex != expectedStepIndex) return false
 
         val nextIndex = prev.currentStepIndex + 1
+        val nextStepToken = stepGen.next()
         _state.value = if (nextIndex < plan.steps.size) {
             prev.copy(
                 currentStepIndex = nextIndex,
+                stepGeneration = nextStepToken,
                 stateRevision = revisionGen.next(),
             )
         } else {
             prev.copy(
                 status = DriveSessionStatus.COMPLETED,
+                stepGeneration = nextStepToken,
                 stateRevision = revisionGen.next(),
             )
         }
@@ -163,6 +183,7 @@ class DriveSessionStateMachine {
         if (prev.currentStepIndex >= plan.steps.lastIndex) return false
         _state.value = prev.copy(
             currentStepIndex = prev.currentStepIndex + 1,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
@@ -181,6 +202,7 @@ class DriveSessionStateMachine {
         if (prev.currentStepIndex <= 0) return false
         _state.value = prev.copy(
             currentStepIndex = prev.currentStepIndex - 1,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
@@ -198,6 +220,7 @@ class DriveSessionStateMachine {
         }
         _state.value = prev.copy(
             status = DriveSessionStatus.COMPLETED,
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
@@ -225,7 +248,6 @@ class DriveSessionStateMachine {
     @Synchronized
     fun reset(): Boolean {
         val prev = _state.value
-        val nextToken = sessionGen.next()
         if (prev.status == DriveSessionStatus.IDLE && prev.routine == null) {
             return false
         }
@@ -234,7 +256,8 @@ class DriveSessionStateMachine {
             routine = null,
             currentStepIndex = 0,
             selectedVoiceFeel = null,
-            sessionGeneration = nextToken,
+            sessionGeneration = sessionGen.next(),
+            stepGeneration = stepGen.next(),
             stateRevision = revisionGen.next(),
         )
         return true
