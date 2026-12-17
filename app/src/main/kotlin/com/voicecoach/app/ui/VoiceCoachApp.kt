@@ -42,10 +42,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.voicecoach.app.ui.drive.DriveModeScreen
+import com.voicecoach.app.ui.drive.DriveUiState
 import com.voicecoach.app.ui.theme.DarkBackground
 import com.voicecoach.app.ui.theme.LocalReducedMotion
 import com.voicecoach.app.ui.theme.VoiceCoachTheme
 import com.voicecoach.core.CoreVersion
+import com.voicecoach.core.music.VoiceFeel
 import com.voicecoach.core.state.AppShellState
 import com.voicecoach.core.state.AppTab
 import com.voicecoach.core.state.ThemeMode
@@ -57,6 +60,14 @@ fun VoiceCoachApp(
     onSelectTab: (AppTab) -> Unit,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier,
+    driveUiState: DriveUiState = DriveUiState(),
+    onDriveStart: () -> Unit = {},
+    onDriveTogglePlayPause: () -> Unit = {},
+    onDriveSkipPrev: () -> Unit = {},
+    onDriveSkipNext: () -> Unit = {},
+    onDriveEndSession: () -> Unit = {},
+    onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit = {},
+    onDriveToggleKeepScreenOn: () -> Unit = {},
 ) {
     if (!uiState.isSettingsLoaded) {
         Box(
@@ -153,6 +164,14 @@ fun VoiceCoachApp(
                         tab = uiState.selectedTab,
                         themeMode = uiState.themeMode,
                         reducedMotion = true,
+                        driveUiState = driveUiState,
+                        onDriveStart = onDriveStart,
+                        onDriveTogglePlayPause = onDriveTogglePlayPause,
+                        onDriveSkipPrev = onDriveSkipPrev,
+                        onDriveSkipNext = onDriveSkipNext,
+                        onDriveEndSession = onDriveEndSession,
+                        onDriveSubmitVoiceFeel = onDriveSubmitVoiceFeel,
+                        onDriveToggleKeepScreenOn = onDriveToggleKeepScreenOn,
                     )
                 } else {
                     Crossfade(
@@ -164,6 +183,14 @@ fun VoiceCoachApp(
                             tab = tab,
                             themeMode = uiState.themeMode,
                             reducedMotion = false,
+                            driveUiState = driveUiState,
+                            onDriveStart = onDriveStart,
+                            onDriveTogglePlayPause = onDriveTogglePlayPause,
+                            onDriveSkipPrev = onDriveSkipPrev,
+                            onDriveSkipNext = onDriveSkipNext,
+                            onDriveEndSession = onDriveEndSession,
+                            onDriveSubmitVoiceFeel = onDriveSubmitVoiceFeel,
+                            onDriveToggleKeepScreenOn = onDriveToggleKeepScreenOn,
                         )
                     }
                 }
@@ -177,21 +204,25 @@ private fun TabContent(
     tab: AppTab,
     themeMode: ThemeMode,
     reducedMotion: Boolean,
+    driveUiState: DriveUiState,
+    onDriveStart: () -> Unit,
+    onDriveTogglePlayPause: () -> Unit,
+    onDriveSkipPrev: () -> Unit,
+    onDriveSkipNext: () -> Unit,
+    onDriveEndSession: () -> Unit,
+    onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit,
+    onDriveToggleKeepScreenOn: () -> Unit,
 ) {
     when (tab) {
-        AppTab.DRIVE -> PlaceholderScreen(
-            testTag = "screen_drive",
-            eyebrow = "DAILY DEFAULT · PHASE 1c",
-            title = "Drive Mode",
-            subtitle = "Eyes-free, audio-out only vocal gym over car Bluetooth A2DP.",
-            highlights = listOf(
-                "12–15 minute 4-round vocal routine with warm on-device PCM electric piano synthesis.",
-                "Offline TextToSpeech coaching cues and Media3 foreground playback with AudioFocus duck/pause.",
-                "Zero microphone access in Drive Mode so car Bluetooth stays in stereo A2DP.",
-            ),
-            badge = "Audio-Out Only · Mic Off",
-            themeMode = themeMode,
-            reducedMotion = reducedMotion,
+        AppTab.DRIVE -> DriveModeScreen(
+            uiState = driveUiState,
+            onStartSession = onDriveStart,
+            onTogglePlayPause = onDriveTogglePlayPause,
+            onSkipPrev = onDriveSkipPrev,
+            onSkipNext = onDriveSkipNext,
+            onEndSession = onDriveEndSession,
+            onSubmitVoiceFeel = onDriveSubmitVoiceFeel,
+            onToggleKeepScreenOn = onDriveToggleKeepScreenOn,
         )
 
         AppTab.BENCHMARK -> PlaceholderScreen(

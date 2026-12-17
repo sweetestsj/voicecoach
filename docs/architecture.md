@@ -22,15 +22,24 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
   └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
 
 :app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35 / compileSdk 35)
-  ├── VoiceCoachApplication.kt  App container & deterministic test injection hook
-  ├── MainActivity.kt           Edge-to-edge activity host synced to resolved theme
+  ├── VoiceCoachApplication.kt  App container wiring real audio/TTS/AudioFocus/preference stores + test injection hook
+  ├── MainActivity.kt           Edge-to-edge activity host synced to resolved theme + foreground Media3 service launcher
   ├── data/
-  │   └── ThemePreferenceStore.kt SharedPreferences theme persistence (lazy load, fail-closed)
+  │   ├── ThemePreferenceStore.kt SharedPreferences theme persistence (lazy load, fail-closed) + `AppContainer`
+  │   └── DrivePreferenceStore.kt SharedPreferences persistence for Post-Drive `lastVoiceFeel` (lazy load, fail-closed)
+  ├── audio/
+  │   ├── PcmAudioPlayer.kt                  `AudioTrackPcmPlayer` (`USAGE_MEDIA` / `CONTENT_TYPE_MUSIC`, A2DP stereo, `gen++` & timed fallback)
+  │   ├── CoachTtsSpeaker.kt                 `AndroidCoachTtsSpeaker` (offline `TextToSpeech`, `gen++` utterance/init cancellation & timed fallback)
+  │   ├── DriveAudioFocusController.kt       `AndroidDriveAudioFocusController` (duck on Maps cues, transient pause/auto-resume, permanent pause)
+  │   ├── DriveRoutinePlaybackCoordinator.kt Cancellable coroutine coordinator tying `DriveSessionStateMachine` to PCM, TTS & AudioFocus
+  │   └── DriveMediaSessionService.kt        Media3 `MediaSessionService` + `DriveMediaSessionPlayer` (`mediaPlayback` FGS + steering-wheel controls)
   ├── ui/
   │   ├── AppShellViewModel.kt  Gen-guarded ViewModel delegating state to `AppShellStateMachine`
   │   ├── VoiceCoachApp.kt      Anti-flash startup backdrop + 3-tab NavigationBar shell (`Drive`, `Benchmark`, `Progress`)
+  │   ├── drive/
+  │   │   ├── DriveViewModel.kt   Mutex + `gen++` serialized `lastVoiceFeel` store + live coordinator binding
+  │   │   └── DriveModeScreen.kt  Giant glanceable Drive Mode UI, >=64dp controls, `FLAG_KEEP_SCREEN_ON` toggle & 1-Tap Check-In
   │   └── theme/                `VoiceCoachTheme` (glare-free Dark default + Warm Light), `LocalReducedMotion`
-  ├── audio/      [Phase 1c] AudioTrack PCM output, offline TextToSpeech, Media3 MediaSessionService & AudioFocus
   ├── mic/        [Phase 2b] AudioRecord PCM capture, MediaRecorder AAC .m4a Voice Time Machine
   └── persistence/[Phase 3b] Room SQLite DB, SAF JSON export/import
 ```
@@ -41,15 +50,19 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - **Dependency Resolution:** `settings.gradle.kts` resolves Google Maven (`google()`), Google's public Maven Central mirror (`maven-central.storage-download.googleapis.com/maven2`), and `mavenCentral()` fallback.
 
 ## Concurrency & Safety Contracts
-- All async state transitions, Drive Mode step callbacks, and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
+- All async state transitions, Drive Mode step callbacks, audio/TTS utterances, and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
 - `DriveSessionStateMachine.advanceStep` validates `sessionGeneration`, `stepGeneration` (incremented on `start`, `advanceStep`, `skipNext`, `skipPrev`, `pause`, `resume`, `complete`, and `reset`), and `expectedStepIndex` atomically so stale audio callbacks cannot double-skip or trigger `skipNext` → `skipPrev` / `pause` → `resume` ABA races.
-- `AppShellViewModel` serializes theme persistence reads and writes under a single `Mutex` (`storageMutex`) and validates write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user toggles with stale reads.
+- `DriveRoutinePlaybackCoordinator` tracks `pausedByTransientFocusLoss` strictly so `AUDIOFOCUS_GAIN` auto-resumes **only** when paused by `AUDIOFOCUS_LOSS_TRANSIENT` (never overriding a manual user pause or permanent `AUDIOFOCUS_LOSS`), while `AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK` smoothly attenuates both PCM and TTS output (`0.25f`).
+- `AudioTrackPcmPlayer` and `AndroidCoachTtsSpeaker` fail closed without throwing in headless or unavailable-audio environments, wake cleanly on `stopImmediately()`, and synchronize track/engine lifecycles to prevent concurrent `stop()` / `release()` or `OnInitListener` initialization races.
+- `DriveMediaSessionService` (`foregroundServiceType="mediaPlayback"`) attaches `DriveMediaSessionPlayer` (`SimpleBasePlayer`) to `MediaSession` via `addSession(...)` in `onCreate()`, satisfies Android's foreground-service start contract synchronously in `onStartCommand(...)`, handles `COMMAND_PREPARE` and `COMMAND_RELEASE` cleanly, and maps steering-wheel Play/Pause, Next, and Previous commands directly to `DriveRoutinePlaybackCoordinator`.
+- `AppShellViewModel` and `DriveViewModel` serialize preference reads and writes under per-ViewModel `Mutex` (`storageMutex`) and validate write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user selections with stale reads.
 - Cold launch holds a dark glare-free backdrop (`!isSettingsLoaded`, matched by XML windowBackground `#0B0F14`) until persisted preferences resolve, preventing light/dark startup flash.
 - All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`, `NoteMath.parseNoteName`, `VoiceFeel.fromStorageKey`), DSP synthesizers (`WarmPianoSynth`), and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
-- When prior `VoiceFeel` is `SLIGHT_TENSION` or `TIRED`, `DailyRoutineSequencer` trims 2 semitones off the effective top note (clamped at `lowMidi + 5`) and prioritizes SOVT recovery.
-- Drive Mode never opens the microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
+- When prior `VoiceFeel` is `SLIGHT_TENSION` or `TIRED`, `DailyRoutineSequencer` trims 2 semitones off the effective top note (clamped at `lowMidi + 5`) and prioritizes SOVT recovery; submitting a check-in on `DriveModeScreen` updates `DriveUiState.isSovtRecoveryMode` and `activeEffectiveTopNote` immediately for the next session.
+- Drive Mode is strictly audio-out ONLY and never declares `RECORD_AUDIO` or opens any microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
 
 ## Status
 - **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
 - **Phase 1b (Implemented):** Pure `:core` music math (`NoteMath`, `VocalRange`, `VoiceFeel`), 4-round `DailyRoutineSequencer`, deterministic `WarmPianoSynth`, and `gen++`-guarded `DriveSessionStateMachine`.
-- **Phases 1c–4:** Tracked in GitHub Issues (`#3`–`#8`).
+- **Phase 1c (Implemented):** Thin Android audio-out PCM (`AudioTrackPcmPlayer`), offline `TextToSpeech` (`AndroidCoachTtsSpeaker`), `AndroidDriveAudioFocusController`, `DriveRoutinePlaybackCoordinator`, Media3 `DriveMediaSessionService` (`mediaPlayback` FGS + steering-wheel controls), and eyes-free `DriveModeScreen` + `DriveViewModel` with `FLAG_KEEP_SCREEN_ON` toggle and Post-Drive 1-Tap Check-In persistence.
+- **Phases 2a–4:** Tracked in GitHub Issues (`#4`–`#8`).
