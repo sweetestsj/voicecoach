@@ -1,13 +1,37 @@
 # VoiceCoach Testing Strategy
 
 ## Three-Tier Coverage Bar
-1. **Tier 1 — Fast Pure Unit Tests (`:core:test`):** Deterministic `<1 ms` JVM tests covering music/cents math, drill sequencing, PCM synthesis invariants, YIN pitch detection, Strain Guard, progression rules, state-machine `gen++` race guards, and JSON backup migration/fail-closed parsing.
-2. **Tier 2 — Integration / Wiring Tests (`:app:testDebugUnitTest`):** ViewModel + Room (in-memory SQLite) + Robolectric wiring tests verifying anti-flash startup, Media3/AudioFocus state transitions, post-drive check-in adaptation, and SAF backup round-trips.
-3. **Tier 3 — Real-Runtime Verification:** Real synthesized PCM buffers piped directly into the real YIN detector (no mocked DSP), real Room migrations, and real APK assembly (`assembleDebug` / `assembleRelease`).
+1. **Tier 1 — Fast Pure Unit Tests (`:core:test`):** Deterministic `<1 ms` JVM tests (JUnit 4 + Coroutines Test) covering pure contracts, `MonotonicGeneration` (`gen++`) race guards (including `Long.MAX_VALUE` wraparound hardening), fail-closed parsing, anti-flash state machine gating, and zero `android.*` classpath isolation.
+2. **Tier 2 — Integration / Wiring Tests (`:app:testDebugUnitTest`):** ViewModel + Robolectric 4.13 + Compose UI Test JUnit4 wiring tests verifying anti-flash startup backdrop, 3-tab navigation (`Drive` / `Benchmark` / `Progress`), theme persistence round-trips, `Settings.Global.ANIMATOR_DURATION_SCALE` reduced-motion propagation, and `Mutex` + `gen++` multi-threaded persistence/reload race protection.
+3. **Tier 3 — Real-Runtime Verification:** Real `MainActivity` + `VoiceCoachApplication` `Dispatchers.IO` launch verification and full APK assembly (`:app:assembleDebug`); future phases add real synthesized PCM piped into real YIN detector, real Room SQLite migrations, and release APK builds.
+
+## Current Test Inventory (Phase 1a: 28 Passing Tests)
+- **`:core:test` — 15 tests**
+  - `CoreVersionTest` (2 tests): schema metadata contract and zero `android.*` runtime dependencies.
+  - `MonotonicGenerationTest` (4 tests): monotonic tokens, negative initial clamping, stale/unissued rejection, `Long.MAX_VALUE` wraparound hardening.
+  - `AppShellModelsTest` (3 tests): `AppTab.fromRoute`, `ThemeMode.fromStorageKey` fail-closed parsing, `ThemeMode.toggled()`.
+  - `AppShellStateMachineTest` (6 tests): default state, anti-flash readiness, stale load rejection, duplicate token rejection, user toggle superseding pending load, idempotent transitions, fail-closed key handling.
+- **`:app:testDebugUnitTest` — 13 tests**
+  - `AppShellViewModelTest` (7 tests): deterministic `StandardTestDispatcher` anti-flash hold, fail-closed read error, user toggle vs. pending load race, idempotency & persistence, 2-thread IO pool out-of-order write race regression, `reloadPersistedTheme()` vs. in-flight write race regression, and toggle during stalled reload regression.
+  - `MotionReducedAwarenessTest` (2 tests): Robolectric `Settings.Global.ANIMATOR_DURATION_SCALE` threshold (`<= 0f`) and `NaN` fail-closed handling.
+  - `VoiceCoachShellRobolectricTest` (4 tests): `MainActivity` launch & 3-tab navigation, theme toggle + `SharedPreferences` + `Reduced Motion` chip propagation, production `Dispatchers.IO` container startup, and deterministic `StandardTestDispatcher` anti-flash backdrop check.
 
 ## CI Determinism
-- No wall-clock sleeps or timing-dependent assertions; injectable clocks and deterministic test fixtures only.
+- No wall-clock sleeps or timing-dependent assertions; injectable dispatchers (`StandardTestDispatcher` / `UnconfinedTestDispatcher`) and deterministic `CountDownLatch` coordination fixtures only.
+- Robolectric 4.13 targets SDK 34 (`app/src/test/resources/robolectric.properties`) while `compileSdk` / `targetSdk` remain 35, and fetches `android-all-instrumented` from Google's Maven Central mirror (`robolectric.dependency.repo.url`).
 - Every bug discovered during Adversarial QA or runtime verification gets a dedicated regression test before merge.
 
-## Running Tests
-Commands will be populated in Phase 1a once the Gradle wrapper is scaffolded.
+## Running Tests & Builds
+Run the full local and CI verification suite from the repo root:
+```bash
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --stacktrace
+```
+
+Individual module tasks:
+```bash
+./gradlew :core:test
+./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug
+```
+
+CI runs `.github/workflows/ci.yml` on every `push` to `main` and every `pull_request` targeting `main` using JDK 21 (`temurin`) and `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --stacktrace`.

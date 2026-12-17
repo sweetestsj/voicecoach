@@ -4,24 +4,43 @@
 VoiceCoach enforces a strict module boundary between deterministic domain logic and Android platform I/O:
 
 ```
-:core (Pure Kotlin/JVM — zero android.* imports, <1 ms tests)
-  ├── music/      MIDI/Hz/cents math, range & passaggio estimation, 4-round drill sequencer
-  ├── synth/      Deterministic PCM warm electric-piano synthesizer
-  ├── pitch/      YIN pitch detector, stability, scoop/drift, RMS dB Strain Guard
-  ├── progress/   Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
-  └── state/      Monotonic gen++ guarded state machines (Drive session, Benchmark flow)
+:core (Pure Kotlin/JVM — zero android.* imports, JVM 17 target, <1 ms tests)
+  ├── CoreVersion.kt           Module metadata & schema version constants
+  ├── state/
+  │   ├── MonotonicGeneration.kt  Thread-safe monotonic `gen++` async race guard
+  │   ├── AppShellModels.kt       `AppTab` (Drive/Benchmark/Progress), `ThemeMode` (Dark/Light), `AppShellState`
+  │   └── AppShellStateMachine.kt Gen-guarded settings load, idempotent tab/theme transitions, fail-closed parsing
+  ├── music/      [Phase 1b] MIDI/Hz/cents math, range & passaggio estimation, 4-round drill sequencer
+  ├── synth/      [Phase 1b] Deterministic PCM warm electric-piano synthesizer
+  ├── pitch/      [Phase 2a] YIN pitch detector, stability, scoop/drift, RMS dB Strain Guard
+  └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
 
-:app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35)
-  ├── audio/      AudioTrack PCM output, offline TextToSpeech, Media3 MediaSessionService & AudioFocus
-  ├── mic/        AudioRecord PCM capture, MediaRecorder AAC .m4a Voice Time Machine
-  ├── data/       Room SQLite DB, anti-flash settings loader, SAF JSON export/import
-  └── ui/         Glare-free dark/light themes, Drive Mode screen, Benchmark & Pitch Ribbon, Progress Dashboard
+:app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35 / compileSdk 35)
+  ├── VoiceCoachApplication.kt  App container & deterministic test injection hook
+  ├── MainActivity.kt           Edge-to-edge activity host synced to resolved theme
+  ├── data/
+  │   └── ThemePreferenceStore.kt SharedPreferences theme persistence (lazy load, fail-closed)
+  ├── ui/
+  │   ├── AppShellViewModel.kt  Gen-guarded ViewModel delegating state to `AppShellStateMachine`
+  │   ├── VoiceCoachApp.kt      Anti-flash startup backdrop + 3-tab NavigationBar shell (`Drive`, `Benchmark`, `Progress`)
+  │   └── theme/                `VoiceCoachTheme` (glare-free Dark default + Warm Light), `LocalReducedMotion`
+  ├── audio/      [Phase 1c] AudioTrack PCM output, offline TextToSpeech, Media3 MediaSessionService & AudioFocus
+  ├── mic/        [Phase 2b] AudioRecord PCM capture, MediaRecorder AAC .m4a Voice Time Machine
+  └── persistence/[Phase 3b] Room SQLite DB, SAF JSON export/import
 ```
 
+## Build & Toolchain Stack
+- **Gradle Wrapper:** Gradle 8.10.2 (`./gradlew`) targeting JDK 21 runtime / JVM 17 bytecode.
+- **Version Catalog (`gradle/libs.versions.toml`):** AGP `8.7.3`, Kotlin `2.0.21`, KSP `2.0.21-1.0.27`, Compose Compiler plugin, Compose BOM `2024.12.01` (Material 3), Room `2.6.1`, Media3 `1.4.1`, Coroutines `1.9.0`, Kotlinx Serialization JSON `1.7.3`.
+- **Dependency Resolution:** `settings.gradle.kts` resolves Google Maven (`google()`), Google's public Maven Central mirror (`maven-central.storage-download.googleapis.com/maven2`), and `mavenCentral()` fallback.
+
 ## Concurrency & Safety Contracts
-- All async state transitions carry monotonic generation counters (`gen++`) so superseded operations never overwrite newer state.
-- All parsers, DSP math, and backup deserializers fail closed without throwing uncaught exceptions.
+- All async state transitions and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
+- `AppShellViewModel` serializes theme persistence reads and writes under a single `Mutex` (`storageMutex`) and validates write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user toggles with stale reads.
+- Cold launch holds a dark glare-free backdrop (`!isSettingsLoaded`, matched by XML windowBackground `#0B0F14`) until persisted preferences resolve, preventing light/dark startup flash.
+- All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`) and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
 - Drive Mode never opens the microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
 
 ## Status
-- Repository bootstrapped; Phase 1–4 implementation tracked via GitHub Issues.
+- **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
+- **Phases 1b–4:** Tracked in GitHub Issues (`#2`–`#8`).
