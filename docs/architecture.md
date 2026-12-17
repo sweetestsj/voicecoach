@@ -6,12 +6,18 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 ```
 :core (Pure Kotlin/JVM — zero android.* imports, JVM 17 target, <1 ms tests)
   ├── CoreVersion.kt           Module metadata & schema version constants
+  ├── music/
+  │   ├── NoteMath.kt               MIDI ↔ Hz (`A4 = 440.0 Hz`), signed cents error, nearest note, fail-closed `Locale.ROOT` parser
+  │   ├── VocalRange.kt             Sanitized vocal range (`A2..E4` default), ~67% *passaggio* estimation, 2-semitone safety trim
+  │   ├── VoiceFeel.kt              Post-Drive check-in ratings (`FELT_FREE`, `SLIGHT_TENSION`, `TIRED`)
+  │   └── DailyRoutineSequencer.kt  Deterministic 4-round 12–15 min vocal gym + Lv 3–5 Eyes-Free Ear Checks + SOVT recovery
+  ├── synth/
+  │   └── WarmPianoSynth.kt         Deterministic anti-click, zero-clipping 16-bit PCM electric-piano & chime synthesizer
   ├── state/
-  │   ├── MonotonicGeneration.kt  Thread-safe monotonic `gen++` async race guard
-  │   ├── AppShellModels.kt       `AppTab` (Drive/Benchmark/Progress), `ThemeMode` (Dark/Light), `AppShellState`
-  │   └── AppShellStateMachine.kt Gen-guarded settings load, idempotent tab/theme transitions, fail-closed parsing
-  ├── music/      [Phase 1b] MIDI/Hz/cents math, range & passaggio estimation, 4-round drill sequencer
-  ├── synth/      [Phase 1b] Deterministic PCM warm electric-piano synthesizer
+  │   ├── MonotonicGeneration.kt    Thread-safe monotonic `gen++` async race guard
+  │   ├── AppShellModels.kt         `AppTab` (Drive/Benchmark/Progress), `ThemeMode` (Dark/Light), `AppShellState`
+  │   ├── AppShellStateMachine.kt   Gen-guarded settings load, idempotent tab/theme transitions, fail-closed parsing
+  │   └── DriveSessionStateMachine.kt Gen-guarded Drive Mode lifecycle (start/pause/resume/skip/advance/complete/check-in)
   ├── pitch/      [Phase 2a] YIN pitch detector, stability, scoop/drift, RMS dB Strain Guard
   └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
 
@@ -35,12 +41,15 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - **Dependency Resolution:** `settings.gradle.kts` resolves Google Maven (`google()`), Google's public Maven Central mirror (`maven-central.storage-download.googleapis.com/maven2`), and `mavenCentral()` fallback.
 
 ## Concurrency & Safety Contracts
-- All async state transitions and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
+- All async state transitions, Drive Mode step callbacks, and preference persistence writes carry monotonic generation counters (`MonotonicGeneration`, `gen++`, wraparound-hardened at `Long.MAX_VALUE`) so superseded operations never overwrite newer state.
+- `DriveSessionStateMachine.advanceStep` validates `sessionGeneration`, `stepGeneration` (incremented on `start`, `advanceStep`, `skipNext`, `skipPrev`, `pause`, `resume`, `complete`, and `reset`), and `expectedStepIndex` atomically so stale audio callbacks cannot double-skip or trigger `skipNext` → `skipPrev` / `pause` → `resume` ABA races.
 - `AppShellViewModel` serializes theme persistence reads and writes under a single `Mutex` (`storageMutex`) and validates write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user toggles with stale reads.
 - Cold launch holds a dark glare-free backdrop (`!isSettingsLoaded`, matched by XML windowBackground `#0B0F14`) until persisted preferences resolve, preventing light/dark startup flash.
-- All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`) and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
+- All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`, `NoteMath.parseNoteName`, `VoiceFeel.fromStorageKey`), DSP synthesizers (`WarmPianoSynth`), and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
+- When prior `VoiceFeel` is `SLIGHT_TENSION` or `TIRED`, `DailyRoutineSequencer` trims 2 semitones off the effective top note (clamped at `lowMidi + 5`) and prioritizes SOVT recovery.
 - Drive Mode never opens the microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
 
 ## Status
 - **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
-- **Phases 1b–4:** Tracked in GitHub Issues (`#2`–`#8`).
+- **Phase 1b (Implemented):** Pure `:core` music math (`NoteMath`, `VocalRange`, `VoiceFeel`), 4-round `DailyRoutineSequencer`, deterministic `WarmPianoSynth`, and `gen++`-guarded `DriveSessionStateMachine`.
+- **Phases 1c–4:** Tracked in GitHub Issues (`#3`–`#8`).
