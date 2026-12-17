@@ -192,4 +192,166 @@ class VoiceCoachBackupCodecTest {
         val decodedDirty = VoiceCoachBackupCodec.decode(safeEncoded)
         assertTrue(decodedDirty is BackupDecodeResult.Success)
     }
+
+    @Test
+    fun unsafeClipRelativePathsAreStrippedWhileSafeRelativePathsArePreserved() {
+        val unsafePaths = listOf(
+            "/data/clip.m4a",
+            "/etc/passwd",
+            "\\data\\clip.m4a",
+            "C:\\clip.m4a",
+            "file:///etc/passwd",
+            "voice_clips/clip\u0000.m4a",
+            "../clip.m4a",
+            "voice_clips/./clip.m4a",
+            "voice_clips//clip.m4a",
+            "a".repeat(300),
+        )
+
+        for (unsafe in unsafePaths) {
+            val encoded = VoiceCoachBackupCodec.encode(
+                VoiceCoachBackupV2(
+                    exportedAtEpochMs = 1_000L,
+                    benchmarks = listOf(
+                        BenchmarkHistoryRecord(
+                            id = "b_unsafe",
+                            timestampEpochMs = 1_000L,
+                            avgPitchErrorCents = 15.0,
+                            holdStabilityPercent = 90.0,
+                            onsetScoopCents = 5.0,
+                            hasOnsetScoop = false,
+                            flatDriftCents = 3.0,
+                            hasFlatDrift = false,
+                            cleanLowMidi = 45,
+                            cleanTopMidi = 64,
+                            strainedAtMidi = null,
+                            clipRelativePath = unsafe,
+                        ),
+                    ),
+                ),
+            )
+            val decoded = VoiceCoachBackupCodec.decode(encoded) as BackupDecodeResult.Success
+            assertNull("Unsafe path should be stripped during encode/decode: $unsafe", decoded.backup.benchmarks.first().clipRelativePath)
+
+            // Also verify direct JSON import with the un-sanitized string strips it cleanly.
+            val rawJson = """
+                {
+                  "schemaVersion": 2,
+                  "exportedAtEpochMs": 1000,
+                  "benchmarks": [
+                    {
+                      "id": "b1",
+                      "timestampEpochMs": 1000,
+                      "avgPitchErrorCents": 15.0,
+                      "holdStabilityPercent": 90.0,
+                      "onsetScoopCents": 5.0,
+                      "hasOnsetScoop": false,
+                      "flatDriftCents": 3.0,
+                      "hasFlatDrift": false,
+                      "cleanLowMidi": 45,
+                      "cleanTopMidi": 64,
+                      "strainedAtMidi": null,
+                      "clipRelativePath": ${kotlinx.serialization.json.Json.encodeToString(kotlinx.serialization.serializer<String>(), unsafe)}
+                    }
+                  ]
+                }
+            """.trimIndent()
+            val decodedRaw = VoiceCoachBackupCodec.decode(rawJson) as BackupDecodeResult.Success
+            assertNull("Unsafe raw JSON path should be stripped: $unsafe", decodedRaw.backup.benchmarks.first().clipRelativePath)
+        }
+
+        val validEncoded = VoiceCoachBackupCodec.encode(
+            VoiceCoachBackupV2(
+                exportedAtEpochMs = 1_000L,
+                benchmarks = listOf(
+                    BenchmarkHistoryRecord(
+                        id = "b_safe",
+                        timestampEpochMs = 1_000L,
+                        avgPitchErrorCents = 15.0,
+                        holdStabilityPercent = 90.0,
+                        onsetScoopCents = 5.0,
+                        hasOnsetScoop = false,
+                        flatDriftCents = 3.0,
+                        hasFlatDrift = false,
+                        cleanLowMidi = 45,
+                        cleanTopMidi = 64,
+                        strainedAtMidi = null,
+                        clipRelativePath = "voice_clips/clip_123.m4a",
+                    ),
+                ),
+            ),
+        )
+        val validDecoded = VoiceCoachBackupCodec.decode(validEncoded) as BackupDecodeResult.Success
+        assertEquals("voice_clips/clip_123.m4a", validDecoded.backup.benchmarks.first().clipRelativePath)
+    }
+
+    @Test
+    fun encodeSanitizesDirtySessionsAndBenchmarksForDecodeEncodeSymmetry() {
+        val dirtyBackup = VoiceCoachBackupV2(
+            schemaVersion = 99,
+            exportedAtEpochMs = -500L,
+            themeModeKey = "unknown_theme",
+            calibratedLowMidi = 90,
+            calibratedHighMidi = 40, // inverted
+            currentLevel = 99,
+            pitchToleranceCents = Double.NaN,
+            dailySessions = listOf(
+                DailySessionRecord(
+                    id = "   ",
+                    timestampEpochMs = -500L,
+                    level = -3,
+                    effectiveLowMidi = 999,
+                    effectiveHighMidi = -5,
+                    completed = true,
+                    voiceFeel = VoiceFeel.FELT_FREE,
+                    wasSovtRecovery = false,
+                ),
+            ),
+            benchmarks = listOf(
+                BenchmarkHistoryRecord(
+                    id = "",
+                    timestampEpochMs = -10L,
+                    avgPitchErrorCents = Double.NaN,
+                    holdStabilityPercent = 250.0,
+                    onsetScoopCents = Double.POSITIVE_INFINITY,
+                    hasOnsetScoop = false,
+                    flatDriftCents = Double.NEGATIVE_INFINITY,
+                    hasFlatDrift = false,
+                    cleanLowMidi = -5,
+                    cleanTopMidi = 200,
+                    strainedAtMidi = 300,
+                    clipRelativePath = "/etc/passwd",
+                ),
+            ),
+        )
+
+        val encoded = VoiceCoachBackupCodec.encode(dirtyBackup)
+        val result = VoiceCoachBackupCodec.decode(encoded)
+        assertTrue("decode(encode(dirtyBackup)) must succeed cleanly", result is BackupDecodeResult.Success)
+        val sanitized = (result as BackupDecodeResult.Success).backup
+        assertEquals(2, sanitized.schemaVersion)
+        assertEquals(0L, sanitized.exportedAtEpochMs)
+        assertEquals("dark", sanitized.themeModeKey)
+        assertNull(sanitized.calibratedLowMidi)
+        assertNull(sanitized.calibratedHighMidi)
+        assertEquals(5, sanitized.currentLevel)
+        assertEquals(35.0, sanitized.pitchToleranceCents, 1e-6)
+
+        val session = sanitized.dailySessions.single()
+        assertTrue(session.id.isNotBlank())
+        assertEquals(0L, session.timestampEpochMs)
+        assertEquals(1, session.level)
+        assertEquals(45, session.effectiveLowMidi)
+        assertEquals(64, session.effectiveHighMidi)
+
+        val bench = sanitized.benchmarks.single()
+        assertTrue(bench.id.isNotBlank())
+        assertEquals(0L, bench.timestampEpochMs)
+        assertEquals(0.0, bench.avgPitchErrorCents, 1e-6)
+        assertEquals(100.0, bench.holdStabilityPercent, 1e-6)
+        assertNull(bench.cleanLowMidi)
+        assertNull(bench.cleanTopMidi)
+        assertNull(bench.strainedAtMidi)
+        assertNull(bench.clipRelativePath)
+    }
 }

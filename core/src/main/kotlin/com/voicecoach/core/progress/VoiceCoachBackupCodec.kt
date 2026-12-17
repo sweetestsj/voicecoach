@@ -59,6 +59,7 @@ object VoiceCoachBackupCodec {
     const val MAX_DAILY_SESSIONS: Int = 10_000
     const val MAX_BENCHMARKS: Int = 5_000
     private const val MAX_CLIP_TRACE_FRAMES: Int = 600
+    private const val MAX_CLIP_PATH_CHARS: Int = 256
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -83,19 +84,46 @@ object VoiceCoachBackupCodec {
                 .takeIf { it.isFinite() }
                 ?.coerceIn(10.0, 50.0)
                 ?: ProgressionEngine.TOLERANCE_TIER_1_CENTS,
-            dailySessions = backup.dailySessions.take(MAX_DAILY_SESSIONS),
-            benchmarks = backup.benchmarks.take(MAX_BENCHMARKS).map { record ->
-                record.copy(
-                    timestampEpochMs = record.timestampEpochMs.coerceAtLeast(0L),
-                    avgPitchErrorCents = record.avgPitchErrorCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
-                    holdStabilityPercent = record.holdStabilityPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0,
-                    onsetScoopCents = record.onsetScoopCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
-                    flatDriftCents = record.flatDriftCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
-                    clipPitchTrace = record.clipPitchTrace.take(MAX_CLIP_TRACE_FRAMES).filter {
-                        it.frequencyHz.isFinite() && it.centsError.isFinite() && it.confidence.isFinite() && it.rmsDb.isFinite()
-                    },
-                )
-            },
+            dailySessions = backup.dailySessions
+                .take(MAX_DAILY_SESSIONS)
+                .mapIndexed { idx, session ->
+                    val safeSessionRange = VocalRange.sanitized(
+                        lowMidi = session.effectiveLowMidi,
+                        highMidi = session.effectiveHighMidi,
+                    )
+                    session.copy(
+                        id = session.id.trim().ifEmpty { "session_${idx + 1}" },
+                        timestampEpochMs = session.timestampEpochMs.coerceAtLeast(0L),
+                        level = session.level.coerceIn(
+                            DailyRoutineSequencer.MIN_LEVEL,
+                            DailyRoutineSequencer.MAX_LEVEL,
+                        ),
+                        effectiveLowMidi = safeSessionRange.lowMidi,
+                        effectiveHighMidi = safeSessionRange.highMidi,
+                    )
+                },
+            benchmarks = backup.benchmarks
+                .take(MAX_BENCHMARKS)
+                .mapIndexed { idx, record ->
+                    record.copy(
+                        id = record.id.trim().ifEmpty { "benchmark_${idx + 1}" },
+                        timestampEpochMs = record.timestampEpochMs.coerceAtLeast(0L),
+                        avgPitchErrorCents = record.avgPitchErrorCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
+                        holdStabilityPercent = record.holdStabilityPercent.takeIf { it.isFinite() }?.coerceIn(0.0, 100.0) ?: 0.0,
+                        onsetScoopCents = record.onsetScoopCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
+                        flatDriftCents = record.flatDriftCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
+                        cleanLowMidi = record.cleanLowMidi?.takeIf { it in NoteMath.MIN_MIDI..NoteMath.MAX_MIDI },
+                        cleanTopMidi = record.cleanTopMidi?.takeIf { it in NoteMath.MIN_MIDI..NoteMath.MAX_MIDI },
+                        strainedAtMidi = record.strainedAtMidi?.takeIf { it in NoteMath.MIN_MIDI..NoteMath.MAX_MIDI },
+                        clipRelativePath = sanitizeClipRelativePath(record.clipRelativePath),
+                        clipPitchTrace = record.clipPitchTrace.take(MAX_CLIP_TRACE_FRAMES).filter {
+                            it.frequencyHz.isFinite() &&
+                                it.centsError.isFinite() &&
+                                it.confidence.isFinite() &&
+                                it.rmsDb.isFinite()
+                        },
+                    )
+                },
         )
         return json.encodeToString(normalized)
     }
@@ -357,13 +385,30 @@ object VoiceCoachBackupCodec {
                 cleanLowMidi = cleanLow,
                 cleanTopMidi = cleanTop,
                 strainedAtMidi = strainedAt,
-                clipRelativePath = clipPath.value
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && !it.contains("..") },
+                clipRelativePath = sanitizeClipRelativePath(clipPath.value),
                 clipPitchTrace = trace,
             )
         }
         return result
+    }
+
+    internal fun sanitizeClipRelativePath(raw: String?): String? {
+        val trimmed = raw?.trim() ?: return null
+        if (trimmed.isEmpty() || trimmed.length > MAX_CLIP_PATH_CHARS) return null
+        if (trimmed.startsWith('/') || trimmed.startsWith('\\')) return null
+        for (ch in trimmed) {
+            val code = ch.code
+            if (code <= 0x1F || code == 0x7F || ch == '\\' || ch == ':') {
+                return null
+            }
+        }
+        val segments = trimmed.split('/')
+        for (segment in segments) {
+            if (segment.isEmpty() || segment == "." || segment == "..") {
+                return null
+            }
+        }
+        return trimmed
     }
 
     private fun parsePitchTrace(element: JsonElement?): List<PitchFrameResult>? {

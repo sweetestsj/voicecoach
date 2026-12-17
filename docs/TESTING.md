@@ -5,8 +5,8 @@
 2. **Tier 2 — Integration / Wiring Tests (`:app:testDebugUnitTest`):** ViewModel + Coordinator + Robolectric 4.13 + Compose UI Test JUnit4 wiring tests verifying anti-flash startup backdrop, 3-tab navigation (`Drive` / `Benchmark` / `Progress`), theme & `lastVoiceFeel` persistence round-trips, `Settings.Global.ANIMATOR_DURATION_SCALE` reduced-motion propagation, `DriveRoutinePlaybackCoordinator` step progression/cancellation/AudioFocus handling, `Mutex` + `gen++` multi-threaded persistence/reload race protection, oversized >=64dp Drive controls, `FLAG_KEEP_SCREEN_ON` window lifecycle, and Post-Drive 1-Tap Check-In adaptive recovery.
 3. **Tier 3 — Real-Runtime Verification:** Real `WarmPianoSynth` PCM & simulated scoop/drift/dB-spike vocal waveforms piped directly into real `YinPitchDetector` → metric analyzers → `BenchmarkCheckStateMachine`, real `MainActivity` + `VoiceCoachApplication` `Dispatchers.IO` launch verification, real Media3 `DriveMediaSessionService` + `MediaSession` + `AndroidDriveAudioFocusController` + `AudioManager` verification (`Manifest` permission invariants + foreground service notification + `prepare()`/`release()`), and full debug APK assembly (`:app:assembleDebug`). Future phases add real Room SQLite migrations and release APK builds.
 
-## Current Test Inventory (Phase 3a: 97 Passing Tests)
-- **`:core:test` — 56 tests**
+## Current Test Inventory (Phase 3a: 99 Passing Tests)
+- **`:core:test` — 58 tests**
   - `CoreVersionTest` (2 tests): schema metadata contract and zero `android.*` runtime dependencies.
   - `MonotonicGenerationTest` (4 tests): monotonic tokens, negative initial clamping, stale/unissued rejection, `Long.MAX_VALUE` wraparound hardening.
   - `AppShellModelsTest` (3 tests): `AppTab.fromRoute`, `ThemeMode.fromStorageKey` fail-closed parsing, `ThemeMode.toggled()`.
@@ -22,7 +22,7 @@
   - `ProgressComparisonEngineTest` (3 tests): 0/1/many benchmark handling, 30d/90d/All-Time closest-baseline selection, pitch/stability/range deltas, Free-Voice rate, UTC day streak calculation, and A/B clip pairing.
   - `ProgressionEngineTest` (3 tests): stepwise tolerance tightening (`±35¢ → ±20¢ → ±12¢`), Lv. 1 → Lv. 5 monotonic unlocks, +1 semitone nudge strictly after `>= 3` consecutive `FELT_FREE` sessions, and 2-semitone SOVT recovery override.
   - `SpokenCoachIntroGeneratorTest` (1 test): deterministic `<= 35`-word ~10-second spoken scripts across 30-day delta, fresh user baseline, and SOVT recovery modes.
-  - `VoiceCoachBackupCodecTest` (3 tests): canonical V2 round-trip, V1 legacy field migration, path traversal stripping, and fail-closed rejection of empty, malformed, wrong-type, `NaN`, oversized, and future-version (`99`) payloads.
+  - `VoiceCoachBackupCodecTest` (5 tests): canonical V2 round-trip, V1 legacy field migration, strict `clipRelativePath` allowlist (rejecting `/data/`, `\`, `C:\`, `file://`, NUL, `..`), `decode(encode(dirtyBackup))` sanitization symmetry, and fail-closed rejection of empty, malformed, wrong-type, `NaN`, oversized, and future-version (`99`) payloads.
 - **`:app:testDebugUnitTest` — 41 tests**
   - `AppShellViewModelTest` (7 tests): deterministic `StandardTestDispatcher` anti-flash hold, fail-closed read error, user toggle vs. pending load race, idempotency & persistence, 2-thread IO pool out-of-order write race regression, `reloadPersistedTheme()` vs. in-flight write race regression, and toggle during stalled reload regression.
   - `MotionReducedAwarenessTest` (2 tests): Robolectric `Settings.Global.ANIMATOR_DURATION_SCALE` threshold (`<= 0f`) and `NaN` fail-closed handling.
