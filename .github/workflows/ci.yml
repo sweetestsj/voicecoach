@@ -31,5 +31,5 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests and assemble debug APK
-        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --stacktrace
+      - name: Run unit tests and assemble debug and release APKs
+        run: ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
