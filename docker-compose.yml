@@ -1,6 +1,7 @@
 x-android-base: &android-base
   build: .
   image: voicecoach-android:latest
+  profiles: ["android"]
   working_dir: /workspace
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
   environment:
@@ -17,6 +18,41 @@ x-android-base: &android-base
     - voicecoach-android-cache:/home/gradle/.android
 
 services:
+  voicecoach:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: voicecoach-web:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${VOICECOACH_PORT:-8765}:8765"
+    environment:
+      PORT: "8765"
+      BASE_PATH: "${VOICECOACH_BASE_PATH:-/voicecoach}"
+      APK_PATH: "/apk/app-release.apk"
+    volumes:
+      - ./app/build/outputs/apk/release:/apk:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const b=(process.env.BASE_PATH??'/voicecoach').replace(/\\/+$/,'');fetch('http://127.0.0.1:8765'+b+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+  web-test:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    image: voicecoach-web:latest
+    profiles: ["tools"]
+    command: ["sh", "-c", "node --test /app/test/*.test.mjs"]
+
   test:
     <<: *android-base
     command: ["./gradlew", ":core:test", ":app:testDebugUnitTest", "--no-daemon"]

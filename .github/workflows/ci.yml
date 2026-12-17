@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    name: Build & Test (:core + :app)
+    name: Build & Test (Web + :core + :app)
     runs-on: ubuntu-latest
 
     steps:
@@ -24,6 +24,14 @@ jobs:
 
       - name: Validate Docker Compose configuration
         run: docker compose config -q
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run Web Companion unit & HTTP server tests
+        run: node --test web/test/*.test.mjs
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4

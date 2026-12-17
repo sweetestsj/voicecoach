@@ -1,0 +1,444 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta
+      name="description"
+      content="VoiceCoach Web Companion: offline-capable eyes-free Drive Mode vocal gym, Parked Pitch & Strain Guard Benchmark, Progress Coach, and Android APK."
+    />
+    <title>VoiceCoach · Vocal Gym &amp; Progress Coach</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230B0F14'/%3E%3Cpath d='M18 36v-8m7 14V22m7 24V16m7 26V22m7 14v-8' stroke='%235AD2B4' stroke-width='5' stroke-linecap='round'/%3E%3C/svg%3E"
+    />
+    <script>
+      (function () {
+        var theme = 'dark';
+        try {
+          var raw = window.localStorage.getItem('voicecoach.backup.v2');
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && typeof parsed.themeModeKey === 'string') {
+              var k = parsed.themeModeKey.trim().toLowerCase();
+              if (k === 'light' || k === 'dark') theme = k;
+            }
+          } else {
+            var legacy = window.localStorage.getItem('voicecoach.theme');
+            if (legacy && legacy.trim().toLowerCase() === 'light') theme = 'light';
+          }
+        } catch (_err) {
+          theme = 'dark';
+        }
+        var root = document.documentElement;
+        root.dataset.theme = theme;
+        root.style.colorScheme = theme;
+        root.style.backgroundColor = theme === 'light' ? '#FAF6F0' : '#0B0F14';
+      })();
+    </script>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="brand-group">
+          <div class="brand-row">
+            <h1 class="brand-title">VoiceCoach</h1>
+            <span id="header-level-pill" class="pill pill-primary">Lv. 1 · ±35¢</span>
+            <span id="header-motion-pill" class="pill pill-muted hidden">Reduced Motion</span>
+          </div>
+          <p id="header-range-sub" class="brand-subtitle">Range A2–E4 · Passaggio A#3</p>
+        </div>
+        <button
+          id="theme-toggle-btn"
+          type="button"
+          class="btn btn-outline btn-compact"
+          aria-pressed="false"
+        >
+          Warm Light
+        </button>
+      </header>
+
+      <nav class="tab-bar" aria-label="Primary modes">
+        <button
+          type="button"
+          class="tab-btn active"
+          data-tab="drive"
+          aria-selected="true"
+        >
+          Drive
+          <span class="tab-hint">Audio-Out</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          data-tab="benchmark"
+          aria-selected="false"
+        >
+          Benchmark
+          <span class="tab-hint">Parked Mic</span>
+        </button>
+        <button
+          type="button"
+          class="tab-btn"
+          data-tab="progress"
+          aria-selected="false"
+        >
+          Progress
+          <span class="tab-hint">Coach &amp; APK</span>
+        </button>
+      </nav>
+
+      <main class="main-content">
+        <!-- DRIVE MODE TAB (Audio-Out Only; Never requests Microphone) -->
+        <section id="panel-drive" class="tab-panel active" aria-labelledby="drive-round-label">
+          <div class="status-banner-row">
+            <p id="drive-round-label" class="section-eyebrow">
+              Daily 4-Round Routine · Audio-Out Only
+            </p>
+            <span id="drive-recovery-badge" class="pill pill-warn hidden">
+              SOVT Recovery · -2 Semitones
+            </span>
+          </div>
+
+          <div class="card hero-card">
+            <span id="drive-target-eyebrow" class="eyebrow-muted">TODAY'S TOP NOTE</span>
+            <div id="drive-target-note" class="giant-note" aria-live="polite">E4</div>
+            <p id="drive-cue-subtitle" class="hero-subtitle">
+              12–15 min eyes-free warmup &amp; bridge gym. Zero mic access preserves stereo Bluetooth A2DP.
+            </p>
+            <div id="drive-meta-row" class="meta-chips">
+              <span id="drive-syllable-chip" class="pill pill-surface">4 Rounds · ~13 min</span>
+              <span id="drive-bpm-chip" class="pill pill-surface">Warm Piano + TTS</span>
+            </div>
+          </div>
+
+          <div id="drive-progress-block" class="progress-block hidden">
+            <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+              <div id="drive-progress-fill" class="progress-fill"></div>
+            </div>
+            <div class="progress-caption-row">
+              <span id="drive-step-counter">Step 1 of 40</span>
+              <span id="drive-time-remaining">~13:00 left</span>
+            </div>
+          </div>
+
+          <div id="drive-controls-idle" class="controls-stack">
+            <button id="drive-start-btn" type="button" class="btn btn-primary btn-giant">
+              Start Drive Routine
+            </button>
+          </div>
+
+          <div id="drive-controls-active" class="controls-stack hidden">
+            <button id="drive-play-pause-btn" type="button" class="btn btn-primary btn-giant">
+              Pause
+            </button>
+            <div class="controls-row-2">
+              <button id="drive-prev-btn" type="button" class="btn btn-outline btn-tall">
+                Prev Step
+              </button>
+              <button id="drive-next-btn" type="button" class="btn btn-outline btn-tall">
+                Next Step
+              </button>
+            </div>
+            <button id="drive-end-btn" type="button" class="btn btn-ghost">
+              End &amp; Log Check-In
+            </button>
+          </div>
+
+          <div id="drive-checkin-card" class="card hidden">
+            <h2 class="card-title">Post-Drive 1-Tap Check-In</h2>
+            <p class="card-subtitle">
+              Tap how your voice felt today so tomorrow's routine adapts automatically.
+            </p>
+            <div class="checkin-grid">
+              <button type="button" class="btn btn-primary btn-tall" data-feel="felt_free">
+                Felt Free
+              </button>
+              <button type="button" class="btn btn-secondary btn-tall" data-feel="slight_tension">
+                Slight Tension
+              </button>
+              <button type="button" class="btn btn-danger-outline btn-tall" data-feel="tired">
+                Tired
+              </button>
+            </div>
+          </div>
+
+          <p id="drive-feedback-banner" class="notice notice-success hidden" role="status"></p>
+
+          <div class="card card-row">
+            <div>
+              <h2 class="card-title-sm">Keep Screen On (Drive)</h2>
+              <p class="card-subtitle">
+                Uses Screen Wake Lock when active on supported mobile browsers.
+              </p>
+            </div>
+            <label class="switch">
+              <input id="keep-screen-toggle" type="checkbox" />
+              <span class="switch-slider" aria-hidden="true"></span>
+              <span class="sr-only">Keep Screen On</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- BENCHMARK TAB (Parked-Only Mic Mode) -->
+        <section id="panel-benchmark" class="tab-panel" aria-label="Parked Benchmark Mode">
+          <div class="status-banner-row">
+            <p class="section-eyebrow">Parked Mode · Live YIN Pitch &amp; Strain Guard</p>
+            <span id="bench-mic-badge" class="pill pill-surface">Mic Released</span>
+          </div>
+
+          <div class="segmented" role="tablist" aria-label="Benchmark sub-modes">
+            <button
+              type="button"
+              class="seg-btn active"
+              data-bench-mode="calibration"
+              aria-selected="true"
+            >
+              Range Calibration
+            </button>
+            <button
+              type="button"
+              class="seg-btn"
+              data-bench-mode="weekly"
+              aria-selected="false"
+            >
+              Weekly Benchmark (4 Stages)
+            </button>
+          </div>
+
+          <div class="card ribbon-card">
+            <div class="ribbon-header">
+              <div>
+                <span class="eyebrow-muted">LIVE PITCH</span>
+                <div class="live-readout-row">
+                  <span id="bench-live-note" class="live-note">--</span>
+                  <span id="bench-live-cents" class="pill pill-surface">-- ¢</span>
+                </div>
+              </div>
+              <div class="live-stats-col">
+                <span id="bench-live-hz">0.0 Hz</span>
+                <span id="bench-live-db">-120.0 dBFS · Conf 0%</span>
+              </div>
+            </div>
+            <div class="ribbon-wrap">
+              <canvas
+                id="pitch-ribbon"
+                class="pitch-ribbon"
+                aria-label="Live pitch ribbon showing target note band and vocal pitch trace"
+              ></canvas>
+            </div>
+          </div>
+
+          <p id="bench-error-banner" class="notice notice-error hidden" role="alert"></p>
+          <p id="bench-status-banner" class="notice notice-info hidden" role="status"></p>
+
+          <!-- Range Calibration Sub-Panel -->
+          <div id="bench-sub-calibration" class="card">
+            <h2 class="card-title">Range Calibration &amp; Passaggio</h2>
+            <p class="card-subtitle">
+              Parked only. Sing your lowest and highest comfortable notes without pushing.
+            </p>
+            <div class="stat-grid-3">
+              <div class="mini-stat">
+                <span class="eyebrow-muted">LOW</span>
+                <strong id="cal-low-val">A2</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="eyebrow-muted">PASSAGGIO</span>
+                <strong id="cal-pass-val">A#3</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="eyebrow-muted">HIGH</span>
+                <strong id="cal-high-val">E4</strong>
+              </div>
+            </div>
+            <div id="cal-actions" class="controls-stack">
+              <button id="cal-start-btn" type="button" class="btn btn-primary btn-tall">
+                Start Range Calibration (Mic)
+              </button>
+              <button id="cal-lock-low-btn" type="button" class="btn btn-primary btn-tall hidden">
+                Lock Low Note
+              </button>
+              <button id="cal-lock-high-btn" type="button" class="btn btn-primary btn-tall hidden">
+                Lock High Note &amp; Save
+              </button>
+              <button id="cal-cancel-btn" type="button" class="btn btn-outline hidden">
+                Cancel &amp; Release Mic
+              </button>
+            </div>
+          </div>
+
+          <!-- 4-Stage Weekly Benchmark Check Sub-Panel -->
+          <div id="bench-sub-weekly" class="card hidden">
+            <h2 class="card-title">4-Stage Weekly Benchmark Check</h2>
+            <p id="weekly-stage-desc" class="card-subtitle">
+              Stage 1: 5-Tone Scale Accuracy · Stage 2: 5s Hold · Stage 3: Strain Guard · Stage 4: Time Machine Trace.
+            </p>
+
+            <div id="weekly-active-box" class="weekly-active-box hidden">
+              <div class="weekly-stage-head">
+                <span id="weekly-stage-badge" class="pill pill-primary">Stage 1 / 4</span>
+                <span id="weekly-prompt-counter" class="pill pill-surface">Target: A2</span>
+              </div>
+              <p id="weekly-instruction" class="hero-subtitle"></p>
+              <div class="controls-row-2">
+                <button id="weekly-step-btn" type="button" class="btn btn-primary btn-tall">
+                  Next Note
+                </button>
+                <button id="weekly-cancel-btn" type="button" class="btn btn-outline btn-tall">
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <div id="weekly-idle-actions" class="controls-stack">
+              <button id="weekly-start-btn" type="button" class="btn btn-primary btn-tall">
+                Start 4-Stage Benchmark (Mic)
+              </button>
+            </div>
+
+            <div id="weekly-summary-box" class="summary-grid hidden">
+              <div class="mini-stat">
+                <span class="eyebrow-muted">PITCH ERROR</span>
+                <strong id="sum-pitch-err">--</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="eyebrow-muted">HOLD STABILITY</span>
+                <strong id="sum-hold-stab">--</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="eyebrow-muted">CLEAN TOP</span>
+                <strong id="sum-clean-top">--</strong>
+              </div>
+              <div class="mini-stat">
+                <span class="eyebrow-muted">ONSET / DRIFT</span>
+                <strong id="sum-onset-drift">--</strong>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- PROGRESS TAB -->
+        <section id="panel-progress" class="tab-panel" aria-label="Progress Coach and Android APK">
+          <div class="status-banner-row">
+            <p class="section-eyebrow">Progress Coach &amp; Backup</p>
+            <span id="prog-sessions-pill" class="pill pill-primary">0 Sessions · 0d Streak</span>
+          </div>
+
+          <div class="segmented" role="tablist" aria-label="Comparison window">
+            <button type="button" class="seg-btn active" data-window="DAYS_30" aria-selected="true">
+              30 Days
+            </button>
+            <button type="button" class="seg-btn" data-window="DAYS_90" aria-selected="false">
+              90 Days
+            </button>
+            <button type="button" class="seg-btn" data-window="ALL_TIME" aria-selected="false">
+              All-Time
+            </button>
+          </div>
+
+          <div class="delta-grid">
+            <article class="card stat-card">
+              <span class="eyebrow-muted">PITCH ACCURACY</span>
+              <div id="prog-pitch-val" class="stat-value">--</div>
+              <p id="prog-pitch-delta" class="stat-delta">Run 2+ benchmarks for delta</p>
+            </article>
+            <article class="card stat-card">
+              <span class="eyebrow-muted">HOLD STABILITY</span>
+              <div id="prog-stab-val" class="stat-value">--</div>
+              <p id="prog-stab-delta" class="stat-delta">Run 2+ benchmarks for delta</p>
+            </article>
+            <article class="card stat-card">
+              <span class="eyebrow-muted">CLEAN RANGE</span>
+              <div id="prog-range-val" class="stat-value">--</div>
+              <p id="prog-range-delta" class="stat-delta">Baseline: --</p>
+            </article>
+            <article class="card stat-card">
+              <span class="eyebrow-muted">FREE-VOICE RATE</span>
+              <div id="prog-free-val" class="stat-value">0%</div>
+              <p id="prog-streak-delta" class="stat-delta">0d UTC streak · 0 in window</p>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-head-row">
+              <h2 class="card-title">Rule-Based Progression Engine</h2>
+              <span id="prog-tier-badge" class="pill pill-secondary">Lv. 1 · ±35¢</span>
+            </div>
+            <p id="prog-reason-text" class="card-subtitle">
+              Complete 3+ tension-free sessions to unlock Level 2 and +1 semitone upward range nudges.
+            </p>
+            <div class="meta-chips">
+              <span id="prog-streak-free-chip" class="pill pill-surface">0 / 3 Felt-Free Streak</span>
+              <span id="prog-mode-chip" class="pill pill-surface">Normal Mode</span>
+            </div>
+            <div class="spoken-preview">
+              <span class="eyebrow-muted">TODAY'S 10s COACH INTRO</span>
+              <p id="prog-intro-preview" class="intro-quote"></p>
+            </div>
+          </article>
+
+          <article class="card">
+            <h2 class="card-title">JSON Backup (Android-Compatible V2)</h2>
+            <p class="card-subtitle">
+              Export or import <code>VoiceCoachBackupV2</code> snapshots shared cleanly with the VoiceCoach Android app.
+            </p>
+            <div class="controls-row-2">
+              <button id="backup-export-btn" type="button" class="btn btn-primary">
+                Export JSON
+              </button>
+              <label class="btn btn-outline file-btn">
+                Import JSON
+                <input id="backup-import-input" type="file" accept="application/json,.json" hidden />
+              </label>
+            </div>
+            <p id="backup-status-banner" class="notice hidden" role="status"></p>
+            <div class="reset-row">
+              <button id="reset-data-btn" type="button" class="btn btn-ghost btn-compact">
+                Clear Browser Data
+              </button>
+              <div id="reset-confirm-group" class="reset-confirm hidden">
+                <span>Clear local history?</span>
+                <button id="reset-confirm-btn" type="button" class="btn btn-danger-outline btn-compact">
+                  Confirm Clear
+                </button>
+                <button id="reset-cancel-btn" type="button" class="btn btn-outline btn-compact">
+                  Cancel
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head-row">
+              <h2 class="card-title">Android APK</h2>
+              <span id="apk-status-badge" class="pill pill-surface">Checking…</span>
+            </div>
+            <p id="apk-status-desc" class="card-subtitle">
+              Checking whether the sideloadable Release APK is built on this server…
+            </p>
+            <div class="controls-row-2">
+              <a
+                id="apk-download-link"
+                href="./apk/app-release.apk"
+                download="voicecoach-release.apk"
+                class="btn btn-primary hidden"
+              >
+                Download Release APK
+              </a>
+              <button id="apk-refresh-btn" type="button" class="btn btn-outline">
+                Refresh Status
+              </button>
+            </div>
+            <pre id="apk-build-hint" class="code-hint hidden">docker compose run --rm build</pre>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
