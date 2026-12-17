@@ -1,5 +1,6 @@
 package com.voicecoach.app.ui
 
+import androidx.lifecycle.viewModelScope
 import com.voicecoach.app.data.ThemePreferenceStore
 import com.voicecoach.core.state.AppTab
 import com.voicecoach.core.state.ThemeMode
@@ -8,15 +9,22 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,24 +119,20 @@ class AppShellViewModelTest {
 
     @Test
     fun outOfOrderTwoThreadIoWriteRaceCommitsLatestThemeToStorage() {
-        val mainExecutor = Executors.newSingleThreadExecutor()
-        val ioExecutor = Executors.newFixedThreadPool(2)
-        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
-        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        Dispatchers.setMain(mainDispatcher)
+        val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val mainTracker = TrackingCoroutineDispatcher(mainDelegate)
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        Dispatchers.setMain(mainTracker)
 
         try {
-            val initialReadDone = CountDownLatch(1)
             val firstWriteEntered = CountDownLatch(1)
             val allowFirstWriteFinish = CountDownLatch(1)
-            val secondWriteDone = CountDownLatch(1)
             val writeAttempt = AtomicInteger(0)
             val backingStore = AtomicReference<String?>("dark")
 
             val store = object : ThemePreferenceStore {
-                override fun readThemeKey(): String? {
-                    return backingStore.get().also { initialReadDone.countDown() }
-                }
+                override fun readThemeKey(): String? = backingStore.get()
 
                 override fun writeThemeKey(key: String) {
                     val call = writeAttempt.incrementAndGet()
@@ -140,16 +144,11 @@ class AppShellViewModelTest {
                         )
                     }
                     backingStore.set(key)
-                    if (call >= 2) {
-                        secondWriteDone.countDown()
-                    }
                 }
             }
 
-            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioDispatcher)
-            assertTrue(initialReadDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
-            assertTrue(viewModel.uiState.value.isSettingsLoaded)
+            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioTracker)
+            awaitInitialLoadAndIdle(viewModel, ioTracker, mainTracker)
 
             // Toggle #1 (DARK -> LIGHT) stalls inside writeThemeKey("light").
             viewModel.toggleTheme()
@@ -162,29 +161,27 @@ class AppShellViewModelTest {
 
             // Release stalled write #1; mutex ensures write #2 runs after write #1 finishes.
             allowFirstWriteFinish.countDown()
-            assertTrue(secondWriteDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
+            awaitAllViewModelWork(viewModel, ioTracker, mainTracker)
 
+            assertEquals(2, writeAttempt.get())
             assertEquals(ThemeMode.DARK, viewModel.uiState.value.themeMode)
             assertEquals("dark", backingStore.get())
         } finally {
             Dispatchers.resetMain()
-            ioDispatcher.close()
-            mainDispatcher.close()
+            ioDelegate.close()
+            mainDelegate.close()
         }
     }
 
     @Test
     fun reloadPersistedThemeRacingInFlightWritePreservesNewerUiAndStorageState() {
-        val mainExecutor = Executors.newSingleThreadExecutor()
-        val ioExecutor = Executors.newFixedThreadPool(2)
-        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
-        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        Dispatchers.setMain(mainDispatcher)
+        val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val mainTracker = TrackingCoroutineDispatcher(mainDelegate)
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        Dispatchers.setMain(mainTracker)
 
         try {
-            val initialReadDone = CountDownLatch(1)
-            val reloadReadDone = CountDownLatch(1)
             val firstWriteEntered = CountDownLatch(1)
             val allowFirstWriteCommit = CountDownLatch(1)
             val readCount = AtomicInteger(0)
@@ -192,13 +189,8 @@ class AppShellViewModelTest {
 
             val store = object : ThemePreferenceStore {
                 override fun readThemeKey(): String? {
-                    val value = backingStore.get()
-                    if (readCount.incrementAndGet() == 1) {
-                        initialReadDone.countDown()
-                    } else {
-                        reloadReadDone.countDown()
-                    }
-                    return value
+                    readCount.incrementAndGet()
+                    return backingStore.get()
                 }
 
                 override fun writeThemeKey(key: String) {
@@ -211,10 +203,8 @@ class AppShellViewModelTest {
                 }
             }
 
-            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioDispatcher)
-            assertTrue(initialReadDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
-            assertTrue(viewModel.uiState.value.isSettingsLoaded)
+            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioTracker)
+            awaitInitialLoadAndIdle(viewModel, ioTracker, mainTracker)
 
             // Start write ("light") and stall before backingStore.set("light") executes.
             viewModel.toggleTheme()
@@ -226,39 +216,38 @@ class AppShellViewModelTest {
 
             // Release write commit; serialized storage guarantees reload waits and reads "light".
             allowFirstWriteCommit.countDown()
-            assertTrue(reloadReadDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
+            awaitAllViewModelWork(viewModel, ioTracker, mainTracker)
 
+            assertEquals(2, readCount.get())
             assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.themeMode)
             assertEquals("light", backingStore.get())
         } finally {
             Dispatchers.resetMain()
-            ioDispatcher.close()
-            mainDispatcher.close()
+            ioDelegate.close()
+            mainDelegate.close()
         }
     }
 
     @Test
     fun toggleThemeDuringInFlightReloadWinsOverStaleReadAndPersists() {
-        val mainExecutor = Executors.newSingleThreadExecutor()
-        val ioExecutor = Executors.newFixedThreadPool(2)
-        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
-        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        Dispatchers.setMain(mainDispatcher)
+        val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val mainTracker = TrackingCoroutineDispatcher(mainDelegate)
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        Dispatchers.setMain(mainTracker)
 
         try {
-            val initialReadDone = CountDownLatch(1)
             val secondReadEntered = CountDownLatch(1)
             val allowSecondReadReturn = CountDownLatch(1)
-            val writeDone = CountDownLatch(1)
             val readCount = AtomicInteger(0)
+            val writeCount = AtomicInteger(0)
             val backingStore = AtomicReference<String?>("dark")
 
             val store = object : ThemePreferenceStore {
                 override fun readThemeKey(): String? {
                     val call = readCount.incrementAndGet()
                     if (call == 1) {
-                        return backingStore.get().also { initialReadDone.countDown() }
+                        return backingStore.get()
                     }
                     secondReadEntered.countDown()
                     assertTrue(
@@ -269,14 +258,13 @@ class AppShellViewModelTest {
                 }
 
                 override fun writeThemeKey(key: String) {
+                    writeCount.incrementAndGet()
                     backingStore.set(key)
-                    writeDone.countDown()
                 }
             }
 
-            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioDispatcher)
-            assertTrue(initialReadDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
+            val viewModel = AppShellViewModel(themeStore = store, ioDispatcher = ioTracker)
+            awaitInitialLoadAndIdle(viewModel, ioTracker, mainTracker)
 
             // Start reload and pause inside readThemeKey() while it holds storageMutex.
             viewModel.reloadPersistedTheme()
@@ -286,17 +274,84 @@ class AppShellViewModelTest {
             viewModel.toggleTheme()
             assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.themeMode)
 
-            // Let stale reload return "dark", then wait for pending write ("light") to commit.
+            // Let stale reload return "dark", then wait for reload completion & pending write ("light").
             allowSecondReadReturn.countDown()
-            assertTrue(writeDone.await(5, TimeUnit.SECONDS))
-            runBlocking(mainDispatcher) {}
+            awaitAllViewModelWork(viewModel, ioTracker, mainTracker)
 
+            assertEquals(2, readCount.get())
+            assertEquals(1, writeCount.get())
             assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.themeMode)
             assertEquals("light", backingStore.get())
         } finally {
             Dispatchers.resetMain()
-            ioDispatcher.close()
-            mainDispatcher.close()
+            ioDelegate.close()
+            mainDelegate.close()
+        }
+    }
+
+    private fun awaitInitialLoadAndIdle(
+        viewModel: AppShellViewModel,
+        ioTracker: TrackingCoroutineDispatcher,
+        mainTracker: TrackingCoroutineDispatcher,
+    ) {
+        runBlocking {
+            withTimeout(5_000) {
+                viewModel.uiState.first { it.isSettingsLoaded }
+            }
+        }
+        awaitAllViewModelWork(viewModel, ioTracker, mainTracker)
+        assertTrue(viewModel.uiState.value.isSettingsLoaded)
+    }
+
+    private fun awaitAllViewModelWork(
+        viewModel: AppShellViewModel,
+        ioTracker: TrackingCoroutineDispatcher,
+        mainTracker: TrackingCoroutineDispatcher,
+    ) {
+        runBlocking {
+            withTimeout(5_000) {
+                viewModel.viewModelScope.coroutineContext.job.children.toList().joinAll()
+            }
+        }
+        ioTracker.awaitIdle()
+        mainTracker.awaitIdle()
+    }
+
+    private class TrackingCoroutineDispatcher(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        private val activeTasks = AtomicInteger(0)
+        private val lock = Object()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            activeTasks.incrementAndGet()
+            delegate.dispatch(
+                context,
+                Runnable {
+                    try {
+                        block.run()
+                    } finally {
+                        synchronized(lock) {
+                            if (activeTasks.decrementAndGet() == 0) {
+                                lock.notifyAll()
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        fun awaitIdle(timeoutMs: Long = 5_000L) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            synchronized(lock) {
+                while (activeTasks.get() > 0) {
+                    val remainingNs = deadline - System.nanoTime()
+                    if (remainingNs <= 0L) {
+                        throw AssertionError("Timed out waiting for dispatcher to become idle")
+                    }
+                    lock.wait((remainingNs / 1_000_000L).coerceAtLeast(1L))
+                }
+            }
         }
     }
 
