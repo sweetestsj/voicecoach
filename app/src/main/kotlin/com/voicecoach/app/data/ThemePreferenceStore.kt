@@ -3,11 +3,16 @@ package com.voicecoach.app.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.voicecoach.app.audio.AudioTrackPcmPlayer
+import com.voicecoach.app.audio.ClipPlaybackSlot
+import com.voicecoach.app.audio.ClipPlaybackState
 import com.voicecoach.app.audio.CoachTtsSpeaker
 import com.voicecoach.app.audio.DriveAudioFocusController
 import com.voicecoach.app.audio.DriveAudioFocusListener
 import com.voicecoach.app.audio.DriveRoutinePlaybackCoordinator
 import com.voicecoach.app.audio.PcmAudioPlayer
+import com.voicecoach.app.audio.VoiceTimeMachinePlayer
+import com.voicecoach.app.data.db.InMemoryVoiceCoachRepository
+import com.voicecoach.app.data.db.VoiceCoachRepository
 import com.voicecoach.app.mic.ClipRecordingResult
 import com.voicecoach.app.mic.MicPitchSource
 import com.voicecoach.app.mic.VoiceClipRecorder
@@ -17,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
 /**
@@ -57,6 +64,19 @@ class SharedPreferencesThemePreferenceStore(
     }
 }
 
+class InMemoryThemePreferenceStore(
+    initialKey: String? = null,
+) : ThemePreferenceStore {
+    @Volatile
+    private var storedKey: String? = initialKey
+
+    override fun readThemeKey(): String? = storedKey
+
+    override fun writeThemeKey(key: String) {
+        storedKey = key
+    }
+}
+
 private class NoOpCoachTtsSpeaker : CoachTtsSpeaker {
     override fun setVolume(volume: Float) = Unit
     override suspend fun speak(text: String, fallbackDurationMs: Long) = Unit
@@ -82,8 +102,16 @@ private class NoOpVoiceClipRecorder : VoiceClipRecorder {
     override suspend fun cancelAndDelete() = Unit
 }
 
+private class NoOpVoiceTimeMachinePlayer : VoiceTimeMachinePlayer {
+    override val state: StateFlow<ClipPlaybackState> = MutableStateFlow(ClipPlaybackState())
+    override suspend fun playClip(slot: ClipPlaybackSlot, relativePath: String?): Boolean = false
+    override suspend fun stop() = Unit
+    override fun stopImmediateNonBlocking() = Unit
+    override fun release() = Unit
+}
+
 /**
- * Dependency container for the `:app` shell, allowing deterministic dispatcher/store/audio/mic
+ * Dependency container for the `:app` shell, allowing deterministic dispatcher/store/audio/mic/DB
  * injection in unit and Robolectric tests while preserving concise default construction.
  */
 class AppContainer(
@@ -100,6 +128,8 @@ class AppContainer(
     val vocalProfileStore: VocalProfilePreferenceStore = InMemoryVocalProfilePreferenceStore(),
     val micPitchSourceFactory: () -> MicPitchSource = { NoOpMicPitchSource() },
     val voiceClipRecorderFactory: () -> VoiceClipRecorder = { NoOpVoiceClipRecorder() },
+    private val voiceCoachRepositoryOverride: VoiceCoachRepository? = null,
+    val voiceTimeMachinePlayerFactory: () -> VoiceTimeMachinePlayer = { NoOpVoiceTimeMachinePlayer() },
 ) {
     val driveCoordinator: DriveRoutinePlaybackCoordinator by lazy {
         driveCoordinatorOverride ?: DriveRoutinePlaybackCoordinator(
@@ -109,5 +139,18 @@ class AppContainer(
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             synthDispatcher = synthDispatcher,
         )
+    }
+
+    val voiceCoachRepository: VoiceCoachRepository by lazy {
+        voiceCoachRepositoryOverride ?: InMemoryVoiceCoachRepository(
+            themeStore = themeStore,
+            driveStore = driveStore,
+            vocalProfileStore = vocalProfileStore,
+            ioDispatcher = ioDispatcher,
+        )
+    }
+
+    val voiceTimeMachinePlayer: VoiceTimeMachinePlayer by lazy {
+        voiceTimeMachinePlayerFactory()
     }
 }

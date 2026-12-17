@@ -27,6 +27,10 @@ import com.voicecoach.app.VoiceCoachApplication
 import com.voicecoach.core.music.DailyRoutineSequencer
 import com.voicecoach.core.music.VocalRange
 import com.voicecoach.core.music.VoiceFeel
+import com.voicecoach.core.progress.ComparisonWindow
+import com.voicecoach.core.progress.ProgressComparisonEngine
+import com.voicecoach.core.progress.ProgressionEngine
+import com.voicecoach.core.progress.SpokenCoachIntroGenerator
 import com.voicecoach.core.state.DriveSessionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -236,13 +240,47 @@ class DriveMediaSessionService : MediaSessionService() {
             looper = Looper.getMainLooper(),
             coordinator = coordinator,
             startDefaultRoutine = {
+                val repoSnap = container.voiceCoachRepository.state.value
                 val priorFeel = coordinator.state.value.selectedVoiceFeel
+                    ?: repoSnap.takeIf { it.profile.isLoaded }?.let {
+                        it.sessions.lastOrNull { s -> s.completed }?.voiceFeel ?: it.profile.lastVoiceFeel
+                    }
                     ?: VoiceFeel.fromStorageKey(container.driveStore.readLastVoiceFeelKey())
-                val baseRange = container.vocalProfileStore.readSnapshot().calibratedRange
+                val baseRange = repoSnap.takeIf { it.profile.isLoaded }?.profile?.calibratedRange
+                    ?: container.vocalProfileStore.readSnapshot().calibratedRange
                     ?: VocalRange.DEFAULT
+
+                val decision = if (repoSnap.profile.isLoaded) {
+                    ProgressionEngine.evaluate(
+                        baseRange = baseRange,
+                        currentLevel = repoSnap.profile.currentLevel,
+                        currentToleranceCents = repoSnap.profile.pitchToleranceCents,
+                        sessions = repoSnap.sessions,
+                        benchmarks = repoSnap.benchmarks,
+                    )
+                } else {
+                    ProgressionEngine.evaluate(baseRange = baseRange)
+                }
+                val comparison = ProgressComparisonEngine.compare(
+                    nowEpochMs = System.currentTimeMillis(),
+                    window = ComparisonWindow.DAYS_30,
+                    benchmarks = repoSnap.benchmarks,
+                    sessions = repoSnap.sessions,
+                )
+                val effectiveDecision = if (priorFeel?.requiresSafetyTrim == true && !decision.isSovtRecovery) {
+                    decision.copy(
+                        todayEffectiveRange = decision.recommendedBaseRange.adaptedFor(priorFeel),
+                        isSovtRecovery = true,
+                    )
+                } else {
+                    decision
+                }
+                val spokenIntro = SpokenCoachIntroGenerator.generate(effectiveDecision, comparison)
                 val plan = DailyRoutineSequencer.buildRoutine(
-                    range = baseRange,
+                    range = effectiveDecision.recommendedBaseRange,
+                    level = effectiveDecision.recommendedLevel,
                     priorVoiceFeel = priorFeel,
+                    spokenIntroText = spokenIntro,
                 )
                 coordinator.startRoutine(plan)
             },

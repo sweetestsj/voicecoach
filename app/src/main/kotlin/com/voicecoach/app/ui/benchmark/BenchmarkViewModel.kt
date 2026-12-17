@@ -7,6 +7,8 @@ import com.voicecoach.app.data.AppContainer
 import com.voicecoach.app.data.InMemoryVocalProfilePreferenceStore
 import com.voicecoach.app.data.VocalProfilePreferenceStore
 import com.voicecoach.app.data.VocalProfileSnapshot
+import com.voicecoach.app.data.db.RoomVoiceCoachRepository
+import com.voicecoach.app.data.db.VoiceCoachRepository
 import com.voicecoach.app.mic.ClipRecordingResult
 import com.voicecoach.app.mic.MicPitchSource
 import com.voicecoach.app.mic.VoiceClipRecorder
@@ -29,6 +31,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -84,6 +87,7 @@ class BenchmarkViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
     initialHasMicPermission: Boolean = false,
+    private val repository: VoiceCoachRepository? = null,
 ) : ViewModel() {
 
     private data class PendingRangeWrite(
@@ -95,6 +99,7 @@ class BenchmarkViewModel(
         val token: Long,
         val summary: BenchmarkSummary,
         val clipPath: String?,
+        val cleanLowMidi: Int,
     )
 
     private val storageMutex = Mutex()
@@ -134,6 +139,45 @@ class BenchmarkViewModel(
                 }
             }
         }
+        if (repository != null) {
+            viewModelScope.launch {
+                repository.restoreCounter
+                    .drop(1)
+                    .collect {
+                        val repoSnap = repository.state.value
+                        if (!repoSnap.profile.isLoaded) return@collect
+                        val hasPending = synchronized(transitionLock) {
+                            latestPendingRangeWrite != null || latestPendingBenchmarkWrite != null
+                        }
+                        if (!hasPending && _uiState.value.isLoaded) {
+                            val latestBench = repoSnap.benchmarks.lastOrNull()
+                            val latestSummary = latestBench?.let { b ->
+                                BenchmarkSummary(
+                                    avgPitchErrorCents = b.avgPitchErrorCents,
+                                    holdStabilityPercent = b.holdStabilityPercent,
+                                    onsetScoopCents = b.onsetScoopCents,
+                                    hasOnsetScoop = b.hasOnsetScoop,
+                                    flatDriftCents = b.flatDriftCents,
+                                    hasFlatDrift = b.hasFlatDrift,
+                                    cleanTopMidi = b.cleanTopMidi,
+                                    strainedAtMidi = b.strainedAtMidi,
+                                    clipPitchTrace = b.clipPitchTrace,
+                                    timestampEpochMs = b.timestampEpochMs,
+                                )
+                            }
+                            val restoredRange = repoSnap.profile.calibratedRange
+                            _uiState.update { current ->
+                                current.copy(
+                                    calibratedRange = restoredRange ?: VocalRange.DEFAULT,
+                                    hasCalibratedRange = restoredRange != null,
+                                    latestSavedSummary = latestSummary,
+                                    savedClipPath = latestBench?.clipRelativePath,
+                                )
+                            }
+                        }
+                    }
+            }
+        }
         reloadProfile()
     }
 
@@ -143,8 +187,32 @@ class BenchmarkViewModel(
             val snapshot = withContext(ioDispatcher) {
                 storageMutex.withLock {
                     flushPendingWritesUnderLock()
-                    runCatching { vocalProfileStore.readSnapshot() }
-                        .getOrDefault(VocalProfileSnapshot())
+                    val repoSnap = repository?.let { runCatching { it.ensureLoaded() }.getOrNull() }
+                    if (repoSnap != null && repoSnap.profile.isLoaded) {
+                        val latestBench = repoSnap.benchmarks.lastOrNull()
+                        val latestSummary = latestBench?.let { b ->
+                            BenchmarkSummary(
+                                avgPitchErrorCents = b.avgPitchErrorCents,
+                                holdStabilityPercent = b.holdStabilityPercent,
+                                onsetScoopCents = b.onsetScoopCents,
+                                hasOnsetScoop = b.hasOnsetScoop,
+                                flatDriftCents = b.flatDriftCents,
+                                hasFlatDrift = b.hasFlatDrift,
+                                cleanTopMidi = b.cleanTopMidi,
+                                strainedAtMidi = b.strainedAtMidi,
+                                clipPitchTrace = b.clipPitchTrace,
+                                timestampEpochMs = b.timestampEpochMs,
+                            )
+                        }
+                        VocalProfileSnapshot(
+                            calibratedRange = repoSnap.profile.calibratedRange,
+                            latestBenchmarkSummary = latestSummary,
+                            latestClipPath = latestBench?.clipRelativePath,
+                        )
+                    } else {
+                        runCatching { vocalProfileStore.readSnapshot() }
+                            .getOrDefault(VocalProfileSnapshot())
+                    }
                 }
             }
             synchronized(transitionLock) {
@@ -735,6 +803,7 @@ class BenchmarkViewModel(
                     if (stateMachine.advanceStage(expectedSessionGen, expectedStageGen)) {
                         val summary = stateMachine.current.summary
                         if (summary != null) {
+                            val cleanLow = _uiState.value.calibratedRange.lowMidi
                             val pending = synchronized(transitionLock) {
                                 loadGeneration.next()
                                 val writeToken = benchmarkWriteGen.next()
@@ -742,6 +811,7 @@ class BenchmarkViewModel(
                                     token = writeToken,
                                     summary = summary,
                                     clipPath = clipPath,
+                                    cleanLowMidi = cleanLow,
                                 ).also {
                                     latestPendingBenchmarkWrite = it
                                 }
@@ -814,6 +884,7 @@ class BenchmarkViewModel(
                     }
                     if (shouldWrite) {
                         runCatching { vocalProfileStore.writeCalibratedRange(pending.range) }
+                        repository?.let { runCatching { it.saveCalibratedRange(pending.range) } }
                         synchronized(transitionLock) {
                             if (latestPendingRangeWrite?.token == pending.token) {
                                 latestPendingRangeWrite = null
@@ -837,6 +908,15 @@ class BenchmarkViewModel(
                         runCatching {
                             vocalProfileStore.writeLatestBenchmark(pending.summary, pending.clipPath)
                         }
+                        repository?.let {
+                            runCatching {
+                                it.recordBenchmark(
+                                    summary = pending.summary,
+                                    cleanLowMidi = pending.cleanLowMidi,
+                                    clipRelativePath = pending.clipPath,
+                                )
+                            }
+                        }
                         synchronized(transitionLock) {
                             if (latestPendingBenchmarkWrite?.token == pending.token) {
                                 latestPendingBenchmarkWrite = null
@@ -848,12 +928,13 @@ class BenchmarkViewModel(
         }
     }
 
-    private fun flushPendingWritesUnderLock() {
+    private suspend fun flushPendingWritesUnderLock() {
         val pendingRange = synchronized(transitionLock) {
             latestPendingRangeWrite?.takeIf { rangeWriteGen.isCurrent(it.token) }
         }
         if (pendingRange != null) {
             runCatching { vocalProfileStore.writeCalibratedRange(pendingRange.range) }
+            repository?.let { runCatching { it.saveCalibratedRange(pendingRange.range) } }
             synchronized(transitionLock) {
                 if (latestPendingRangeWrite === pendingRange) {
                     latestPendingRangeWrite = null
@@ -870,6 +951,15 @@ class BenchmarkViewModel(
                     pendingBenchmark.summary,
                     pendingBenchmark.clipPath,
                 )
+            }
+            repository?.let {
+                runCatching {
+                    it.recordBenchmark(
+                        summary = pendingBenchmark.summary,
+                        cleanLowMidi = pendingBenchmark.cleanLowMidi,
+                        clipRelativePath = pendingBenchmark.clipPath,
+                    )
+                }
             }
             synchronized(transitionLock) {
                 if (latestPendingBenchmarkWrite === pendingBenchmark) {
@@ -941,6 +1031,7 @@ class BenchmarkViewModel(
                     vocalProfileStore = container.vocalProfileStore,
                     ioDispatcher = container.ioDispatcher,
                     initialHasMicPermission = initialHasMicPermission,
+                    repository = container.voiceCoachRepository,
                 ) as T
             }
         }

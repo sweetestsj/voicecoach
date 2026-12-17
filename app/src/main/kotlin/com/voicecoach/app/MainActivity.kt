@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -27,7 +28,10 @@ import com.voicecoach.app.ui.AppShellViewModel
 import com.voicecoach.app.ui.VoiceCoachApp
 import com.voicecoach.app.ui.benchmark.BenchmarkViewModel
 import com.voicecoach.app.ui.drive.DriveViewModel
+import com.voicecoach.app.ui.progress.ProgressViewModel
+import com.voicecoach.core.progress.VoiceCoachBackupCodec
 import com.voicecoach.core.state.ThemeMode
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,14 +60,42 @@ class MainActivity : ComponentActivity() {
                     initialHasMicPermission = initialMicGranted,
                 ),
             )
+            val progressViewModel: ProgressViewModel = viewModel(
+                factory = ProgressViewModel.factory(container),
+            )
             val uiState by shellViewModel.uiState.collectAsStateWithLifecycle()
             val driveUiState by driveViewModel.uiState.collectAsStateWithLifecycle()
             val benchmarkUiState by benchmarkViewModel.uiState.collectAsStateWithLifecycle()
+            val progressUiState by progressViewModel.uiState.collectAsStateWithLifecycle()
 
             val micPermissionLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.RequestPermission(),
             ) { granted ->
                 benchmarkViewModel.updateMicPermission(granted)
+            }
+
+            val exportBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json"),
+            ) { uri ->
+                if (uri != null) {
+                    progressViewModel.exportBackup { payload ->
+                        withContext(container.ioDispatcher) {
+                            writeTextToUri(uri, payload)
+                        }
+                    }
+                }
+            }
+
+            val importBackupLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) {
+                    progressViewModel.importBackup {
+                        withContext(container.ioDispatcher) {
+                            readTextFromUri(uri)
+                        }
+                    }
+                }
             }
 
             val lifecycleOwner = LocalLifecycleOwner.current
@@ -117,6 +149,17 @@ class MainActivity : ComponentActivity() {
                 onBenchmarkAdvanceStage = benchmarkViewModel::advanceWeeklyStage,
                 onBenchmarkCancelActiveWork = { benchmarkViewModel.cancelActiveWork() },
                 onBenchmarkScreenStopOrLeave = benchmarkViewModel::onScreenStopOrLeave,
+                progressUiState = progressUiState,
+                onProgressSelectWindow = progressViewModel::selectWindow,
+                onProgressToggleBaselineClip = progressViewModel::toggleBaselineClip,
+                onProgressToggleCurrentClip = progressViewModel::toggleCurrentClip,
+                onProgressExportBackup = {
+                    exportBackupLauncher.launch("voicecoach_backup.json")
+                },
+                onProgressImportBackup = {
+                    importBackupLauncher.launch(arrayOf("application/json", "text/*"))
+                },
+                onProgressScreenStopOrLeave = progressViewModel::onScreenStopOrLeave,
             )
         }
     }
@@ -126,6 +169,40 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun writeTextToUri(uri: Uri, content: String): Boolean {
+        return runCatching {
+            contentResolver.openOutputStream(uri)?.use { stream ->
+                stream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                    writer.write(content)
+                }
+                true
+            } ?: false
+        }.getOrDefault(false)
+    }
+
+    private fun readTextFromUri(uri: Uri): String? {
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { stream ->
+                val text = stream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val buffer = StringBuilder()
+                    val chunk = CharArray(4_096)
+                    var total = 0
+                    while (true) {
+                        val n = reader.read(chunk)
+                        if (n <= 0) break
+                        total += n
+                        if (total > VoiceCoachBackupCodec.MAX_BACKUP_CHARS) {
+                            return@readTextFromUri null
+                        }
+                        buffer.append(chunk, 0, n)
+                    }
+                    buffer.toString()
+                }
+                text
+            }
+        }.getOrNull()
     }
 
     @OptIn(UnstableApi::class)

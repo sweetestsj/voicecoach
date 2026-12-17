@@ -9,10 +9,16 @@ import com.voicecoach.app.data.DrivePreferenceStore
 import com.voicecoach.app.data.InMemoryVocalProfilePreferenceStore
 import com.voicecoach.app.data.VocalProfilePreferenceStore
 import com.voicecoach.app.data.VocalProfileSnapshot
+import com.voicecoach.app.data.db.VoiceCoachRepository
+import com.voicecoach.app.data.db.VoiceCoachSnapshot
 import com.voicecoach.core.music.DailyRoutineSequencer
 import com.voicecoach.core.music.NoteMath
 import com.voicecoach.core.music.VocalRange
 import com.voicecoach.core.music.VoiceFeel
+import com.voicecoach.core.progress.ComparisonWindow
+import com.voicecoach.core.progress.ProgressComparisonEngine
+import com.voicecoach.core.progress.ProgressionEngine
+import com.voicecoach.core.progress.SpokenCoachIntroGenerator
 import com.voicecoach.core.state.DriveSessionState
 import com.voicecoach.core.state.DriveSessionStatus
 import com.voicecoach.core.state.MonotonicGeneration
@@ -34,6 +40,7 @@ data class DriveUiState(
     val baseRange: VocalRange = VocalRange.DEFAULT,
     val effectiveRange: VocalRange = VocalRange.DEFAULT,
     val level: Int = DailyRoutineSequencer.MIN_LEVEL,
+    val spokenIntroText: String = DailyRoutineSequencer.DEFAULT_SPOKEN_INTRO,
     val keepScreenOn: Boolean = false,
     val isLoaded: Boolean = false,
 ) {
@@ -59,8 +66,9 @@ data class DriveUiState(
 
 /**
  * ViewModel for eyes-free Drive Mode, wiring [DriveRoutinePlaybackCoordinator] with
- * serialized [DrivePreferenceStore] persistence so Post-Drive 1-Tap Check-Ins immediately
- * govern the next Drive session's 2-semitone trim and SOVT recovery plan.
+ * [VoiceCoachRepository], [ProgressionEngine], [SpokenCoachIntroGenerator], and legacy
+ * [DrivePreferenceStore] fallback so every Drive session gets live 30-day progress coaching,
+ * rule-based progression, and immediate 2-semitone SOVT recovery after tension/fatigue check-ins.
  */
 class DriveViewModel(
     private val coordinator: DriveRoutinePlaybackCoordinator,
@@ -68,19 +76,26 @@ class DriveViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onStartMediaService: () -> Unit = {},
     private val vocalProfileStore: VocalProfilePreferenceStore = InMemoryVocalProfilePreferenceStore(),
+    private val repository: VoiceCoachRepository? = null,
+    private val clockEpochMs: () -> Long = { System.currentTimeMillis() },
 ) : ViewModel() {
 
     private data class PendingFeelWrite(
         val token: Long,
         val feel: VoiceFeel,
+        val sessionLevel: Int,
+        val sessionRange: VocalRange,
+        val wasSovtRecovery: Boolean,
     )
 
     private val storageMutex = Mutex()
     private val transitionLock = Any()
     private val loadGeneration = MonotonicGeneration(0L)
     private val writeGeneration = MonotonicGeneration(0L)
+    private val keepScreenOnGen = MonotonicGeneration(0L)
 
     private var latestPendingFeelWrite: PendingFeelWrite? = null
+    private var pendingKeepScreenOn: Boolean? = null
 
     private val _uiState = MutableStateFlow(DriveUiState(sessionState = coordinator.state.value))
     val uiState: StateFlow<DriveUiState> = _uiState.asStateFlow()
@@ -100,6 +115,17 @@ class DriveViewModel(
                     reloadDrivePreferences()
                 }
         }
+        if (repository != null) {
+            viewModelScope.launch {
+                repository.state
+                    .drop(1)
+                    .collect { repoSnap ->
+                        if (repoSnap.profile.isLoaded) {
+                            applyRepoSnapshot(repoSnap)
+                        }
+                    }
+            }
+        }
         reloadDrivePreferences()
     }
 
@@ -108,6 +134,23 @@ class DriveViewModel(
             loadGeneration.next()
         }
         viewModelScope.launch {
+            if (repository != null) {
+                val repoSnap = withContext(ioDispatcher) {
+                    storageMutex.withLock {
+                        flushLatestPendingFeelUnderLock()
+                        runCatching { repository.ensureLoaded() }.getOrNull()
+                    }
+                }
+                if (repoSnap != null) {
+                    synchronized(transitionLock) {
+                        if (loadGeneration.isCurrent(token)) {
+                            applyRepoSnapshotLocked(repoSnap)
+                        }
+                    }
+                    return@launch
+                }
+            }
+
             val (rawFeel, profileSnapshot) = withContext(ioDispatcher) {
                 storageMutex.withLock {
                     flushLatestPendingFeelUnderLock()
@@ -141,6 +184,7 @@ class DriveViewModel(
             range = snapshot.baseRange,
             level = snapshot.level,
             priorVoiceFeel = snapshot.lastVoiceFeel,
+            spokenIntroText = snapshot.spokenIntroText,
         )
         if (coordinator.startRoutine(plan)) {
             runCatching { onStartMediaService() }
@@ -167,11 +211,33 @@ class DriveViewModel(
     }
 
     fun toggleKeepScreenOn() {
-        _uiState.update { it.copy(keepScreenOn = !it.keepScreenOn) }
+        val (nextKeepOn, token) = synchronized(transitionLock) {
+            val updated = !_uiState.value.keepScreenOn
+            val t = keepScreenOnGen.next()
+            pendingKeepScreenOn = updated
+            _uiState.update { it.copy(keepScreenOn = updated) }
+            updated to t
+        }
+        repository?.let { repo ->
+            viewModelScope.launch {
+                runCatching { repo.setKeepScreenOn(nextKeepOn) }
+                synchronized(transitionLock) {
+                    if (keepScreenOnGen.isCurrent(token)) {
+                        pendingKeepScreenOn = null
+                    }
+                }
+            }
+        }
     }
 
     fun submitVoiceFeel(feel: VoiceFeel) {
         if (!coordinator.submitVoiceFeel(feel)) return
+        val currentSession = coordinator.state.value
+        val activeRoutine = currentSession.routine
+        val sessionLevel = activeRoutine?.level ?: _uiState.value.level
+        val sessionRange = activeRoutine?.effectiveRange ?: _uiState.value.effectiveRange
+        val wasRecovery = activeRoutine?.isSovtRecoveryMode ?: false
+
         val pending = synchronized(transitionLock) {
             loadGeneration.next()
             _uiState.update { current ->
@@ -182,11 +248,74 @@ class DriveViewModel(
                 )
             }
             val writeToken = writeGeneration.next()
-            PendingFeelWrite(token = writeToken, feel = feel).also {
+            PendingFeelWrite(
+                token = writeToken,
+                feel = feel,
+                sessionLevel = sessionLevel,
+                sessionRange = sessionRange,
+                wasSovtRecovery = wasRecovery,
+            ).also {
                 latestPendingFeelWrite = it
             }
         }
         persistFeelAsync(pending)
+    }
+
+    private fun applyRepoSnapshot(repoSnap: VoiceCoachSnapshot) {
+        synchronized(transitionLock) {
+            if (_uiState.value.isLoaded) {
+                applyRepoSnapshotLocked(repoSnap)
+            }
+        }
+    }
+
+    private fun applyRepoSnapshotLocked(repoSnap: VoiceCoachSnapshot) {
+        val pendingFeel = latestPendingFeelWrite?.feel
+        val baseRange = repoSnap.profile.calibratedRange ?: VocalRange.DEFAULT
+        val decision = ProgressionEngine.evaluate(
+            baseRange = baseRange,
+            currentLevel = repoSnap.profile.currentLevel,
+            currentToleranceCents = repoSnap.profile.pitchToleranceCents,
+            sessions = repoSnap.sessions,
+            benchmarks = repoSnap.benchmarks,
+        )
+        val comparison = ProgressComparisonEngine.compare(
+            nowEpochMs = clockEpochMs().coerceAtLeast(0L),
+            window = ComparisonWindow.DAYS_30,
+            benchmarks = repoSnap.benchmarks,
+            sessions = repoSnap.sessions,
+        )
+
+        val resolvedFeel = pendingFeel
+            ?: repoSnap.sessions.lastOrNull { it.completed }?.voiceFeel
+            ?: repoSnap.profile.lastVoiceFeel
+        val effectiveBase = decision.recommendedBaseRange
+        val effectiveRange = if (resolvedFeel?.requiresSafetyTrim == true) {
+            effectiveBase.adaptedFor(resolvedFeel)
+        } else {
+            decision.todayEffectiveRange
+        }
+        val effectiveDecision = if (resolvedFeel?.requiresSafetyTrim == true && !decision.isSovtRecovery) {
+            decision.copy(
+                todayEffectiveRange = effectiveRange,
+                isSovtRecovery = true,
+            )
+        } else {
+            decision
+        }
+        val intro = SpokenCoachIntroGenerator.generate(effectiveDecision, comparison)
+
+        _uiState.update { current ->
+            current.copy(
+                lastVoiceFeel = resolvedFeel,
+                baseRange = effectiveBase,
+                effectiveRange = effectiveRange,
+                level = effectiveDecision.recommendedLevel,
+                spokenIntroText = intro,
+                keepScreenOn = pendingKeepScreenOn ?: repoSnap.profile.keepScreenOn,
+                isLoaded = true,
+            )
+        }
     }
 
     private fun persistFeelAsync(pending: PendingFeelWrite) {
@@ -199,6 +328,17 @@ class DriveViewModel(
                     }
                     if (shouldWrite) {
                         runCatching { driveStore.writeLastVoiceFeelKey(pending.feel.storageKey) }
+                        if (repository != null) {
+                            runCatching {
+                                repository.recordDailySession(
+                                    level = pending.sessionLevel,
+                                    effectiveRange = pending.sessionRange,
+                                    completed = true,
+                                    voiceFeel = pending.feel,
+                                    wasSovtRecovery = pending.wasSovtRecovery,
+                                )
+                            }
+                        }
                         synchronized(transitionLock) {
                             if (latestPendingFeelWrite?.token == pending.token) {
                                 latestPendingFeelWrite = null
@@ -210,7 +350,7 @@ class DriveViewModel(
         }
     }
 
-    private fun flushLatestPendingFeelUnderLock() {
+    private suspend fun flushLatestPendingFeelUnderLock() {
         val pending = synchronized(transitionLock) {
             val candidate = latestPendingFeelWrite
             if (candidate != null && writeGeneration.isCurrent(candidate.token)) {
@@ -221,6 +361,17 @@ class DriveViewModel(
         } ?: return
 
         runCatching { driveStore.writeLastVoiceFeelKey(pending.feel.storageKey) }
+        repository?.let { repo ->
+            runCatching {
+                repo.recordDailySession(
+                    level = pending.sessionLevel,
+                    effectiveRange = pending.sessionRange,
+                    completed = true,
+                    voiceFeel = pending.feel,
+                    wasSovtRecovery = pending.wasSovtRecovery,
+                )
+            }
+        }
         synchronized(transitionLock) {
             if (latestPendingFeelWrite === pending) {
                 latestPendingFeelWrite = null
@@ -244,6 +395,7 @@ class DriveViewModel(
                     ioDispatcher = container.ioDispatcher,
                     onStartMediaService = onStartMediaService,
                     vocalProfileStore = container.vocalProfileStore,
+                    repository = container.voiceCoachRepository,
                 ) as T
             }
         }
