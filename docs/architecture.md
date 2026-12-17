@@ -27,25 +27,32 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
   └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
 
 :app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35 / compileSdk 35)
-  ├── VoiceCoachApplication.kt  App container wiring real audio/TTS/AudioFocus/preference stores + test injection hook
-  ├── MainActivity.kt           Edge-to-edge activity host synced to resolved theme + foreground Media3 service launcher
+  ├── VoiceCoachApplication.kt  App container wiring audio/TTS/AudioFocus/mic/clip/profile stores + test injection hook
+  ├── MainActivity.kt           Edge-to-edge activity host, runtime `RECORD_AUDIO` launcher (parked-only), foreground Media3 service launcher
   ├── data/
-  │   ├── ThemePreferenceStore.kt SharedPreferences theme persistence (lazy load, fail-closed) + `AppContainer`
-  │   └── DrivePreferenceStore.kt SharedPreferences persistence for Post-Drive `lastVoiceFeel` (lazy load, fail-closed)
+  │   ├── ThemePreferenceStore.kt        SharedPreferences theme persistence (lazy load, fail-closed) + `AppContainer`
+  │   ├── DrivePreferenceStore.kt        SharedPreferences persistence for Post-Drive `lastVoiceFeel` (lazy load, fail-closed)
+  │   └── VocalProfilePreferenceStore.kt SharedPreferences bridge for calibrated `VocalRange`, `BenchmarkSummary`, & `.m4a` clip path
   ├── audio/
   │   ├── PcmAudioPlayer.kt                  `AudioTrackPcmPlayer` (`USAGE_MEDIA` / `CONTENT_TYPE_MUSIC`, A2DP stereo, `gen++` & timed fallback)
   │   ├── CoachTtsSpeaker.kt                 `AndroidCoachTtsSpeaker` (offline `TextToSpeech`, `gen++` utterance/init cancellation & timed fallback)
   │   ├── DriveAudioFocusController.kt       `AndroidDriveAudioFocusController` (duck on Maps cues, transient pause/auto-resume, permanent pause)
   │   ├── DriveRoutinePlaybackCoordinator.kt Cancellable coroutine coordinator tying `DriveSessionStateMachine` to PCM, TTS & AudioFocus
   │   └── DriveMediaSessionService.kt        Media3 `MediaSessionService` + `DriveMediaSessionPlayer` (`mediaPlayback` FGS + steering-wheel controls)
+  ├── mic/
+  │   ├── MicPitchSource.kt         `AudioRecordMicPitchSource` (`VOICE_RECOGNITION`/`MIC`, 16-bit mono `44100 Hz`, `gen++`, parked-only)
+  │   └── VoiceClipRecorder.kt      `MediaRecorderClipRecorder` (`MPEG_4`/`AAC` `44100 Hz` `96 kbps` `.m4a`, `Mutex`+`gen++`, delete-on-cancel)
   ├── ui/
   │   ├── AppShellViewModel.kt  Gen-guarded ViewModel delegating state to `AppShellStateMachine`
   │   ├── VoiceCoachApp.kt      Anti-flash startup backdrop + 3-tab NavigationBar shell (`Drive`, `Benchmark`, `Progress`)
   │   ├── drive/
-  │   │   ├── DriveViewModel.kt   Mutex + `gen++` serialized `lastVoiceFeel` store + live coordinator binding
+  │   │   ├── DriveViewModel.kt   Mutex + `gen++` serialized `lastVoiceFeel` & calibrated range sync + live coordinator binding
   │   │   └── DriveModeScreen.kt  Giant glanceable Drive Mode UI, >=64dp controls, `FLAG_KEEP_SCREEN_ON` toggle & 1-Tap Check-In
+  │   ├── benchmark/
+  │   │   ├── BenchmarkViewModel.kt  Parked Range Calibration & 4-stage Weekly Benchmark coordinator (`Mutex` + `gen++`)
+  │   │   ├── PitchRibbonCanvas.kt   Viewport-clamped Compose `Canvas` live pitch ribbon honoring `LocalReducedMotion`
+  │   │   └── BenchmarkScreen.kt     Permission-aware Range Calibration & Weekly Benchmark UI with `ON_STOP`/dispose mic release
   │   └── theme/                `VoiceCoachTheme` (glare-free Dark default + Warm Light), `LocalReducedMotion`
-  ├── mic/        [Phase 2b] AudioRecord PCM capture, MediaRecorder AAC .m4a Voice Time Machine
   └── persistence/[Phase 3b] Room SQLite DB, SAF JSON export/import
 ```
 
@@ -62,16 +69,19 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - `DriveRoutinePlaybackCoordinator.startRoutine` validates `released || plan.steps.isEmpty()` before cancelling or stopping active playback so invalid/empty routines fail closed without interrupting an active session.
 - `DriveMediaSessionService` (`foregroundServiceType="mediaPlayback"`) attaches `DriveMediaSessionPlayer` (`SimpleBasePlayer`) to `MediaSession` via `addSession(...)` in `onCreate()`, satisfies Android's foreground-service start contract synchronously in `onStartCommand(...)`, handles `COMMAND_PREPARE` and `COMMAND_RELEASE` cleanly, prefers pending in-memory `coordinator.state.value.selectedVoiceFeel` over un-flushed disk state when starting from steering-wheel `play()`, and maps Play/Pause, Next, and Previous commands directly to `DriveRoutinePlaybackCoordinator`.
 - `AppShellViewModel` and `DriveViewModel` serialize preference reads and writes under per-ViewModel `Mutex` (`storageMutex`) and validate write generation inside the lock so multi-threaded `Dispatchers.IO` pools cannot reorder writes or overwrite newer user selections with stale reads; `DriveViewModel.startSession()` also gates on `isLoaded` so unadapted routines cannot start before persisted safety preferences resolve.
-- Cold launch holds a dark glare-free backdrop (`!uiState.isSettingsLoaded || !driveUiState.isLoaded`, matched by XML windowBackground `#0B0F14`) until both theme and Drive safety preferences resolve, preventing light/dark startup flash and unadapted `E4` flashes before SOVT recovery loads.
-- All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`, `NoteMath.parseNoteName`, `VoiceFeel.fromStorageKey`), DSP synthesizers (`WarmPianoSynth`), and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
+- Cold launch holds a dark glare-free backdrop (`!uiState.isSettingsLoaded || !driveUiState.isLoaded || !benchmarkUiState.isLoaded`, matched by XML windowBackground `#0B0F14`) until theme, Drive safety, and calibrated vocal profile preferences all resolve, preventing light/dark flashes and uncalibrated `A2..E4` flashes before calibrated `VocalRange` loads.
+- All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`, `NoteMath.parseNoteName`, `VoiceFeel.fromStorageKey`), DSP synthesizers (`WarmPianoSynth`), `PitchRibbonCanvas`, `LiveNoteReadout`, and system motion readers (`isSystemReducedMotionEnabled`) guard `.isFinite()` and fail closed without throwing uncaught exceptions or rendering `NaN` geometry/text.
 - When prior `VoiceFeel` is `SLIGHT_TENSION` or `TIRED`, `DailyRoutineSequencer` trims 2 semitones off the effective top note (clamped at `lowMidi + 5`) and prioritizes SOVT recovery; submitting a check-in on `DriveModeScreen` updates `DriveUiState.isSovtRecoveryMode` and `activeEffectiveTopNote` immediately for the next session.
 - `BenchmarkCheckStateMachine` enforces independent `sessionGeneration` and `stageGeneration` (`MonotonicGeneration`) tokens on `setTargetMidi`, `ingestFrame`, and `advanceStage` while clearing stage buffers on `cancel()`/`reset()`, preventing delayed mic frames from leaking across stages or cancel/restart ABA cycles.
 - `YinPitchDetector` and all pitch metric analyzers (`ScaleAccuracyAnalyzer`, `SustainedHoldAnalyzer`, `StrainGuardAnalyzer`) operate purely on Kotlin primitive arrays/collections with zero `android.*` dependencies and fail closed without throwing on silence, constant DC bias, below-noise-floor RMS, `NaN`/`Infinity` samples, empty/short buffers, or invalid sample rates (`!in 8_000..192_000`).
-- Drive Mode is strictly audio-out ONLY and never declares `RECORD_AUDIO` or opens any microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
+- Drive Mode is strictly audio-out ONLY and **never** opens `AudioRecord` or `MediaRecorder` (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode). `RECORD_AUDIO` is requested solely from Parked Benchmark Mode, and `BenchmarkScreen` (`DisposableEffect` + `Lifecycle.Event.ON_STOP`) / `BenchmarkViewModel.onCleared()` immediately release `AudioRecord` and serialize clip cancellation via `clipLifecycleMutex` + `NonCancellable` + `activeRecordingToken` so cancelling mid-`startRecording()` never leaks a `MediaRecorder` and stale Session #1 cleanup never deletes Session #2's active recording.
+- Stage 4 of the Weekly Benchmark Check stops `AudioRecordMicPitchSource` cleanly **before** opening `MediaRecorderClipRecorder`, uses an idempotent `isFinalizingStage4` guard against double-tapping Finish, and preserves live ribbon state while allowing fail-closed benchmark completion if recording fails; `BenchmarkViewModel.lockLowNote()` clears `latestFrame` and `pitchTrace` before `CAPTURING_HIGH` so low-note frames cannot bleed into high-note calibration.
+- `DriveViewModel` and `DriveMediaSessionService` automatically synchronize calibrated `VocalRange` updates from `VocalProfilePreferenceStore` (defaulting to `A2..E4` until calibrated) without flashing uncalibrated ranges on cold launch.
 
 ## Status
 - **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
 - **Phase 1b (Implemented):** Pure `:core` music math (`NoteMath`, `VocalRange`, `VoiceFeel`), 4-round `DailyRoutineSequencer`, deterministic `WarmPianoSynth`, and `gen++`-guarded `DriveSessionStateMachine`.
 - **Phase 1c (Implemented):** Thin Android audio-out PCM (`AudioTrackPcmPlayer`), offline `TextToSpeech` (`AndroidCoachTtsSpeaker`), `AndroidDriveAudioFocusController`, `DriveRoutinePlaybackCoordinator`, Media3 `DriveMediaSessionService` (`mediaPlayback` FGS + steering-wheel controls), and eyes-free `DriveModeScreen` + `DriveViewModel` with `FLAG_KEEP_SCREEN_ON` toggle and Post-Drive 1-Tap Check-In persistence.
 - **Phase 2a (Implemented):** Pure `:core` `YinPitchDetector` (`E2..C6`), `ScaleAccuracyAnalyzer`, `SustainedHoldAnalyzer` (stability %, onset scoop, flat drift), `StrainGuardAnalyzer` (RMS dB Clean Top Note guard), and dual-gen-guarded `BenchmarkCheckStateMachine`.
-- **Phases 2b–4:** Tracked in GitHub Issues (`#5`–`#8`).
+- **Phase 2b (Implemented):** Parked `AudioRecordMicPitchSource`, `MediaRecorderClipRecorder` (AAC `.m4a`), `VocalProfilePreferenceStore`, `BenchmarkViewModel` (Range Calibration + 4-stage Benchmark Check), viewport-clamped `PitchRibbonCanvas`, and permission/lifecycle-guarded `BenchmarkScreen`.
+- **Phases 3a–4:** Tracked in GitHub Issues (`#6`–`#8`).

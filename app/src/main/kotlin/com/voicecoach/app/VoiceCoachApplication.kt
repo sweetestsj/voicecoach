@@ -8,6 +8,9 @@ import com.voicecoach.app.audio.AudioTrackPcmPlayer
 import com.voicecoach.app.data.AppContainer
 import com.voicecoach.app.data.SharedPreferencesDrivePreferenceStore
 import com.voicecoach.app.data.SharedPreferencesThemePreferenceStore
+import com.voicecoach.app.data.SharedPreferencesVocalProfilePreferenceStore
+import com.voicecoach.app.mic.AudioRecordMicPitchSource
+import com.voicecoach.app.mic.MediaRecorderClipRecorder
 import kotlinx.coroutines.Dispatchers
 
 class VoiceCoachApplication : Application() {
@@ -24,6 +27,19 @@ class VoiceCoachApplication : Application() {
             ttsSpeakerFactory = { AndroidCoachTtsSpeaker(applicationContext) },
             focusControllerFactory = { listener ->
                 AndroidDriveAudioFocusController(applicationContext, listener)
+            },
+            vocalProfileStore = SharedPreferencesVocalProfilePreferenceStore(applicationContext),
+            micPitchSourceFactory = {
+                AudioRecordMicPitchSource(
+                    appContext = applicationContext,
+                    ioDispatcher = Dispatchers.IO,
+                )
+            },
+            voiceClipRecorderFactory = {
+                MediaRecorderClipRecorder(
+                    appContext = applicationContext,
+                    ioDispatcher = Dispatchers.IO,
+                )
             },
         )
     }

@@ -8,10 +8,16 @@ import com.voicecoach.app.audio.DriveAudioFocusController
 import com.voicecoach.app.audio.DriveAudioFocusListener
 import com.voicecoach.app.audio.DriveRoutinePlaybackCoordinator
 import com.voicecoach.app.audio.PcmAudioPlayer
+import com.voicecoach.app.mic.ClipRecordingResult
+import com.voicecoach.app.mic.MicPitchSource
+import com.voicecoach.app.mic.VoiceClipRecorder
+import com.voicecoach.core.pitch.PitchFrameResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Persistence contract for the shell theme preference key.
@@ -64,8 +70,20 @@ private class NoOpDriveAudioFocusController : DriveAudioFocusController {
     override fun onAudioFocusChange(focusChange: Int) = Unit
 }
 
+private class NoOpMicPitchSource : MicPitchSource {
+    override val sampleRateHz: Int = 44_100
+    override fun pitchFrames(): Flow<PitchFrameResult> = emptyFlow()
+    override fun stop() = Unit
+}
+
+private class NoOpVoiceClipRecorder : VoiceClipRecorder {
+    override suspend fun startRecording(clipId: String): Boolean = false
+    override suspend fun stopAndSave(): ClipRecordingResult = ClipRecordingResult.Failed("No recorder")
+    override suspend fun cancelAndDelete() = Unit
+}
+
 /**
- * Dependency container for the `:app` shell, allowing deterministic dispatcher/store/audio
+ * Dependency container for the `:app` shell, allowing deterministic dispatcher/store/audio/mic
  * injection in unit and Robolectric tests while preserving concise default construction.
  */
 class AppContainer(
@@ -79,6 +97,9 @@ class AppContainer(
         NoOpDriveAudioFocusController()
     },
     private val driveCoordinatorOverride: DriveRoutinePlaybackCoordinator? = null,
+    val vocalProfileStore: VocalProfilePreferenceStore = InMemoryVocalProfilePreferenceStore(),
+    val micPitchSourceFactory: () -> MicPitchSource = { NoOpMicPitchSource() },
+    val voiceClipRecorderFactory: () -> VoiceClipRecorder = { NoOpVoiceClipRecorder() },
 ) {
     val driveCoordinator: DriveRoutinePlaybackCoordinator by lazy {
         driveCoordinatorOverride ?: DriveRoutinePlaybackCoordinator(
