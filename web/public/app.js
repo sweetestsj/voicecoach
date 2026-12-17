@@ -1,4 +1,4 @@
-import { MonotonicGeneration } from './src/core/generation.mjs';
+import { BenchmarkFlowGuard, MonotonicGeneration } from './src/core/generation.mjs';
 import {
   DEFAULT_LOW_MIDI,
   DEFAULT_HIGH_MIDI,
@@ -177,6 +177,7 @@ const appState = {
   },
   bench: {
     subMode: 'calibration', // calibration | weekly
+    flowGen: new BenchmarkFlowGuard(),
     micActive: false,
     stream: null,
     audioCtx: null,
@@ -882,7 +883,7 @@ function renderDriveUI() {
 
 /* ---------------- BENCHMARK MODE (PARKED-ONLY MICROPHONE) ---------------- */
 
-function stopMicrophone() {
+function teardownMicHardware() {
   const { bench } = appState;
   micGen.next();
   if (bench.rafId) {
@@ -905,7 +906,7 @@ function stopMicrophone() {
   }
   if (bench.audioCtx) {
     try {
-      bench.audioCtx.close();
+      Promise.resolve(bench.audioCtx.close()).catch(() => {});
     } catch {
       // Ignore close errors.
     }
@@ -914,6 +915,11 @@ function stopMicrophone() {
   bench.analyser = null;
   bench.timeBuffer = null;
   bench.micActive = false;
+}
+
+function stopMicrophone() {
+  teardownMicHardware();
+  appState.bench.flowGen.invalidate();
 }
 
 async function startMicrophone() {
@@ -927,7 +933,7 @@ async function startMicrophone() {
     return false;
   }
 
-  stopMicrophone();
+  teardownMicHardware();
   const token = micGen.next();
 
   let stream;
@@ -977,7 +983,11 @@ async function startMicrophone() {
 
   if (!micGen.isCurrent(token) || appState.activeTab !== 'benchmark') {
     for (const track of stream.getTracks()) track.stop();
-    audioCtx.close().catch(() => {});
+    try {
+      Promise.resolve(audioCtx.close()).catch(() => {});
+    } catch {
+      // Ignore close errors.
+    }
     return false;
   }
 
@@ -1080,13 +1090,16 @@ async function startCalibration() {
   }
   resetBenchmarkFlows(false);
   const baseRange = getBaseRange();
-  appState.bench.subMode = 'calibration';
-  appState.bench.calibrationPhase = 'CAPTURING_LOW';
-  appState.bench.capturedLowMidi = null;
-  appState.bench.calibrationMidis = [];
-  appState.bench.ribbonTrace = [];
-  appState.bench.latestFrame = null;
-  appState.bench.targetMidi = baseRange.lowMidi;
+  const { bench } = appState;
+  const flowToken = bench.flowGen.beginCalibration();
+  bench.subMode = 'calibration';
+  bench.calibrationPhase = bench.flowGen.calibrationPhase;
+  bench.weeklyStage = bench.flowGen.weeklyStage;
+  bench.capturedLowMidi = null;
+  bench.calibrationMidis = [];
+  bench.ribbonTrace = [];
+  bench.latestFrame = null;
+  bench.targetMidi = baseRange.lowMidi;
   showNotice(
     dom.benchStatusBanner,
     'Sing your lowest comfortable note cleanly, then tap Lock Low Note.',
@@ -1094,8 +1107,16 @@ async function startCalibration() {
   );
   renderBenchmarkUI();
   const ok = await startMicrophone();
-  if (!ok) {
-    appState.bench.calibrationPhase = 'IDLE';
+  if (!bench.flowGen.isCurrent(flowToken)) {
+    return;
+  }
+  const resolved = bench.flowGen.resolveMicStart(flowToken, ok);
+  if (!resolved.accepted) {
+    return;
+  }
+  if (!resolved.ok) {
+    bench.calibrationPhase = resolved.calibrationPhase;
+    bench.weeklyStage = resolved.weeklyStage;
     renderBenchmarkUI();
   }
 }
@@ -1120,7 +1141,8 @@ function lockCalibrationLow() {
   bench.calibrationMidis = [];
   bench.latestFrame = null;
   bench.ribbonTrace = [];
-  bench.calibrationPhase = 'CAPTURING_HIGH';
+  bench.flowGen.advanceCalibrationHigh();
+  bench.calibrationPhase = bench.flowGen.calibrationPhase;
   bench.targetMidi = Math.min(96, Math.max(picked + 12, getBaseRange().highMidi));
   showNotice(dom.benchErrorBanner, null);
   showNotice(
@@ -1153,8 +1175,9 @@ function lockCalibrationHighAndSave() {
   recomputeDomainModels();
   persistStore();
 
-  stopMicrophone();
-  bench.calibrationPhase = 'IDLE';
+  teardownMicHardware();
+  bench.flowGen.completeCalibration();
+  bench.calibrationPhase = bench.flowGen.calibrationPhase;
   bench.calibrationMidis = [];
   showNotice(dom.benchErrorBanner, null);
   showNotice(
@@ -1173,29 +1196,40 @@ async function startWeeklyBenchmark() {
   }
   resetBenchmarkFlows(false);
   const range = getBaseRange();
-  appState.bench.subMode = 'weekly';
-  appState.bench.weeklyStage = 'STAGE_1';
-  appState.bench.weeklyTargets = [
+  const { bench } = appState;
+  const flowToken = bench.flowGen.beginWeeklyBenchmark();
+  bench.subMode = 'weekly';
+  bench.calibrationPhase = bench.flowGen.calibrationPhase;
+  bench.weeklyStage = bench.flowGen.weeklyStage;
+  bench.weeklyTargets = [
     range.lowMidi,
     range.lowMidi + 2,
     range.lowMidi + 4,
     range.lowMidi + 5,
     range.lowMidi + 7,
   ];
-  appState.bench.weeklyTargetIndex = 0;
-  appState.bench.targetMidi = appState.bench.weeklyTargets[0];
-  appState.bench.scaleFrames = [];
-  appState.bench.holdFrames = [];
-  appState.bench.strainFrames = [];
-  appState.bench.clipTrace = [];
-  appState.bench.ribbonTrace = [];
-  appState.bench.latestFrame = null;
+  bench.weeklyTargetIndex = 0;
+  bench.targetMidi = bench.weeklyTargets[0];
+  bench.scaleFrames = [];
+  bench.holdFrames = [];
+  bench.strainFrames = [];
+  bench.clipTrace = [];
+  bench.ribbonTrace = [];
+  bench.latestFrame = null;
   showNotice(dom.benchStatusBanner, 'Stage 1: Sing each 5-tone scale target cleanly.', 'notice-info');
   renderBenchmarkUI();
 
   const ok = await startMicrophone();
-  if (!ok) {
-    appState.bench.weeklyStage = 'IDLE';
+  if (!bench.flowGen.isCurrent(flowToken)) {
+    return;
+  }
+  const resolved = bench.flowGen.resolveMicStart(flowToken, ok);
+  if (!resolved.accepted) {
+    return;
+  }
+  if (!resolved.ok) {
+    bench.calibrationPhase = resolved.calibrationPhase;
+    bench.weeklyStage = resolved.weeklyStage;
     renderBenchmarkUI();
   }
 }
@@ -1213,6 +1247,7 @@ function advanceWeeklyBenchmark() {
       return;
     }
     bench.weeklyStage = 'STAGE_2';
+    bench.flowGen.setWeeklyStage('STAGE_2');
     bench.targetMidi = range.passaggioMidi;
     bench.ribbonTrace = [];
     showNotice(
@@ -1230,6 +1265,7 @@ function advanceWeeklyBenchmark() {
     const ascending = [];
     for (let m = startMidi; m <= endMidi; m += 1) ascending.push(m);
     bench.weeklyStage = 'STAGE_3';
+    bench.flowGen.setWeeklyStage('STAGE_3');
     bench.weeklyTargets = ascending;
     bench.weeklyTargetIndex = 0;
     bench.targetMidi = ascending[0];
@@ -1251,6 +1287,7 @@ function advanceWeeklyBenchmark() {
       return;
     }
     bench.weeklyStage = 'STAGE_4';
+    bench.flowGen.setWeeklyStage('STAGE_4');
     bench.targetMidi = null;
     bench.ribbonTrace = [];
     showNotice(
@@ -1281,7 +1318,7 @@ function finalizeWeeklyBenchmark() {
   });
 
   const nowMs = Date.now();
-  const cleanTopMidi = strainRes.cleanTopMidi ?? range.highMidi;
+  const cleanTopMidi = strainRes.cleanTopMidi;
   const record = {
     id: `web_bench_${nowMs}_${appState.store.benchmarks.length + 1}`,
     timestampEpochMs: nowMs,
@@ -1302,8 +1339,9 @@ function finalizeWeeklyBenchmark() {
   recomputeDomainModels();
   persistStore();
 
-  stopMicrophone();
-  bench.weeklyStage = 'COMPLETED';
+  teardownMicHardware();
+  bench.flowGen.completeWeeklyBenchmark();
+  bench.weeklyStage = bench.flowGen.weeklyStage;
   showNotice(
     dom.benchStatusBanner,
     `Weekly Benchmark saved (${record.avgPitchErrorCents.toFixed(1)}¢ avg error, ${record.holdStabilityPercent.toFixed(0)}% stability).`,
@@ -1313,17 +1351,15 @@ function finalizeWeeklyBenchmark() {
 }
 
 function resetBenchmarkFlows(showCancelledNotice = true) {
-  stopMicrophone();
   const { bench } = appState;
   const wasActive =
     bench.calibrationPhase !== 'IDLE' ||
     (bench.weeklyStage !== 'IDLE' && bench.weeklyStage !== 'COMPLETED');
-  bench.calibrationPhase = 'IDLE';
+  stopMicrophone();
+  bench.calibrationPhase = bench.flowGen.calibrationPhase;
+  bench.weeklyStage = bench.flowGen.weeklyStage;
   bench.capturedLowMidi = null;
   bench.calibrationMidis = [];
-  if (bench.weeklyStage !== 'COMPLETED') {
-    bench.weeklyStage = 'IDLE';
-  }
   bench.latestFrame = null;
   bench.ribbonTrace = [];
   if (showCancelledNotice && wasActive) {
@@ -1900,13 +1936,13 @@ function bindEvents() {
   });
 
   window.addEventListener('pagehide', () => {
-    stopMicrophone();
+    resetBenchmarkFlows(false);
     syncWakeLock();
   });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      stopMicrophone();
+      resetBenchmarkFlows(false);
     }
     syncWakeLock();
   });

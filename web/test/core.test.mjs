@@ -4,7 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { MonotonicGeneration } from '../src/core/generation.mjs';
+import { BenchmarkFlowGuard, MonotonicGeneration } from '../src/core/generation.mjs';
 import {
   DEFAULT_VOCAL_RANGE,
   ROUND_TYPES,
@@ -522,4 +522,62 @@ test('web/src/core modules contain zero DOM, network, storage, or Node-specific 
     const src = await fs.readFile(path.join(coreDir, file), 'utf8');
     assert.equal(forbidden.test(src), false, `Forbidden browser/Node reference found in ${file}`);
   }
+});
+
+test('BenchmarkFlowGuard blocks stale Start #1 rejection from clobbering Cancel -> Start #2 session', async () => {
+  const flow = new BenchmarkFlowGuard();
+
+  // Regression 1: Calibration Start #1 (pending getUserMedia) -> Cancel -> Start #2 -> #1 settles false
+  const cal1 = flow.beginCalibration();
+  assert.equal(flow.calibrationPhase, 'CAPTURING_LOW');
+  flow.invalidate(); // Cancel
+  assert.equal(flow.calibrationPhase, 'IDLE');
+  const cal2 = flow.beginCalibration();
+  assert.equal(flow.calibrationPhase, 'CAPTURING_LOW');
+
+  // Stale Start #1 fails/cancels asynchronously
+  const staleRes1 = flow.resolveMicStart(cal1, false);
+  assert.equal(staleRes1.accepted, false);
+  assert.equal(flow.calibrationPhase, 'CAPTURING_LOW'); // Start #2 stays active!
+
+  // Start #2 succeeds cleanly
+  const activeRes2 = flow.resolveMicStart(cal2, true);
+  assert.equal(activeRes2.accepted, true);
+  assert.equal(activeRes2.ok, true);
+  assert.equal(flow.calibrationPhase, 'CAPTURING_LOW');
+
+  // Regression 2: Weekly Benchmark Start #1 -> Cancel -> Start #2 -> #1 settles false
+  flow.invalidate();
+  const week1 = flow.beginWeeklyBenchmark();
+  assert.equal(flow.weeklyStage, 'STAGE_1');
+  flow.invalidate();
+  assert.equal(flow.weeklyStage, 'IDLE');
+  const week2 = flow.beginWeeklyBenchmark();
+  assert.equal(flow.weeklyStage, 'STAGE_1');
+
+  const staleWeek1 = flow.resolveMicStart(week1, false);
+  assert.equal(staleWeek1.accepted, false);
+  assert.equal(flow.weeklyStage, 'STAGE_1');
+
+  // Regression 3: Cross-mode StartCalibration #1 -> StartWeeklyBenchmark #2 -> Cal #1 settles false
+  flow.invalidate();
+  const calPending = flow.beginCalibration();
+  const weekActive = flow.beginWeeklyBenchmark();
+  assert.equal(flow.resolveMicStart(calPending, false).accepted, false);
+  assert.equal(flow.weeklyStage, 'STAGE_1');
+  assert.equal(flow.calibrationPhase, 'IDLE');
+  assert.equal(flow.resolveMicStart(weekActive, true).ok, true);
+
+  // Completion invalidates pending mic tokens while preserving COMPLETED
+  const completedToken = flow.completeWeeklyBenchmark();
+  assert.equal(flow.weeklyStage, 'COMPLETED');
+  assert.equal(flow.resolveMicStart(weekActive, false).accepted, false);
+  assert.equal(flow.isCurrent(completedToken), true);
+
+  // Current token failing mic permission resets cleanly to IDLE
+  const deniedCal = flow.beginCalibration();
+  const deniedRes = flow.resolveMicStart(deniedCal, false);
+  assert.equal(deniedRes.accepted, true);
+  assert.equal(deniedRes.ok, false);
+  assert.equal(flow.calibrationPhase, 'IDLE');
 });
