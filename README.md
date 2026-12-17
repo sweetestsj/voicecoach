@@ -7,8 +7,9 @@
 - **Parked / Home Benchmark & Progress Mode (Mic Enabled):** Initial range calibration, 2-minute repeatable Weekly Benchmark Check (YIN pitch accuracy, hold stability, onset scoop/drift, RMS dB Strain Guard, `.m4a` Voice Time Machine clip), Today vs. 30/90-day Progress Coach Dashboard, A/B audio comparison, and Storage Access Framework JSON backup export/import.
 
 ## Build & Test
-Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 26`).
+Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 26`), or use Docker Compose for zero-local-SDK reproducible runs.
 
+### Local Gradle
 ```bash
 # Run pure core unit tests (<1 ms/test, zero android.* dependencies)
 ./gradlew :core:test
@@ -19,6 +20,38 @@ Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 
 # Assemble debug & minified sideloadable release APKs
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
+
+### Docker Compose (Reproducible Testing & Release APK Builds)
+Because VoiceCoach is a 100% offline native Android app with no backend service, `docker-compose.yml` scopes Compose exclusively to ephemeral, reproducible test and APK build tasks using Temurin JDK 21 + Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`) with named Gradle/Android cache volumes:
+
+```bash
+# Validate Compose configuration
+docker compose config -q
+
+# Run pure core + Android Robolectric/Room/Media3/Compose unit tests
+docker compose run --rm test
+
+# Assemble debug & minified release APKs into app/build/outputs/apk/
+docker compose run --rm build
+
+# Run full tests, assemble debug & release APKs, and verify signature via apksigner
+docker compose run --rm verify
+```
+
+- **Linux Host File Ownership (Non-1000 UIDs):** Containers default to `1000:1000` (`${HOST_UID:-1000}:${HOST_GID:-1000}`) so `app/build/` and `.gradle/` are never root-owned. If your Linux UID/GID is not `1000` (e.g., `1001`), pass your host IDs:
+  ```bash
+  HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm test
+  HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm verify
+  ```
+- **Optional Release Keystore Passthrough:** `.dockerignore` excludes all keystores, secrets, and `local.properties` from the Docker build context. When unset, `VOICECOACH_KEYSTORE_*` defaults to empty (debug-signed release fallback). To sign with your personal keystore inside Docker without baking secrets into the image, mount it read-only and pass env vars at runtime:
+  ```bash
+  HOST_UID=$(id -u) HOST_GID=$(id -g) \
+  VOICECOACH_KEYSTORE_FILE=/keystore/release.jks \
+  VOICECOACH_KEYSTORE_PASSWORD=... \
+  VOICECOACH_KEY_ALIAS=voicecoach \
+  VOICECOACH_KEY_PASSWORD=... \
+  docker compose run --rm -v ~/voicecoach-release.jks:/keystore/release.jks:ro build
+  ```
 
 ## Signing & Sideloading (`adb install`)
 The `release` build enables R8 code shrinking (`isMinifyEnabled = true`) and resource shrinking (`isShrinkResources = true`) with rules in [`app/proguard-rules.pro`](app/proguard-rules.pro).
