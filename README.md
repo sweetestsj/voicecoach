@@ -1,12 +1,47 @@
 # VoiceCoach
 
-100% offline-first native Android (Kotlin + Jetpack Compose) daily vocal gym and objective Progress Coach.
+100% offline-first native Android (Kotlin + Jetpack Compose) daily vocal gym & objective Progress Coach, paired with a self-hosted `/voicecoach`-prefixed **Web Companion & APK Download Server** (`docker compose up -d`) designed for path-based Tailscale Funnel access.
 
 ## Modes
-- **Drive Mode (Daily Default — Eyes-Free, Audio-Out Only):** 12–15 min structured 4-round vocal routine over car Bluetooth A2DP with warm on-device PCM piano synthesis, offline `TextToSpeech` coaching cues, Media3 `MediaSessionService` foreground playback, `AudioFocus` duck/pause handling, and steering-wheel controls. Never accesses the microphone.
-- **Parked / Home Benchmark & Progress Mode (Mic Enabled):** Initial range calibration, 2-minute repeatable Weekly Benchmark Check (YIN pitch accuracy, hold stability, onset scoop/drift, RMS dB Strain Guard, `.m4a` Voice Time Machine clip), Today vs. 30/90-day Progress Coach Dashboard, A/B audio comparison, and Storage Access Framework JSON backup export/import.
+- **Drive Mode (Daily Default — Eyes-Free, Audio-Out Only):** 12–15 min structured 4-round vocal routine with warm electric-piano synthesis (on-device PCM on Android / Web Audio API in browser), offline `TextToSpeech` / `speechSynthesis` coaching cues, Media3 `MediaSessionService` / `navigator.mediaSession` steering-wheel controls, and Post-Drive 1-Tap Check-In (`Felt Free`, `Slight Tension`, `Tired`). Never accesses the microphone.
+- **Parked / Home Benchmark & Progress Mode (Mic Enabled):** Initial range calibration (*passaggio* estimation), 4-stage Weekly Benchmark Check (YIN pitch accuracy, hold stability, onset scoop/flat drift, RMS dB Strain Guard, `.m4a` Voice Time Machine on Android), Today vs. 30/90-day Progress Coach Dashboard, Rule-Based Progression (`±35¢ → ±20¢ → ±12¢`, `Lv 1 → Lv 5`, `+1` semitone nudge, `-2` semitone SOVT recovery), and Android-compatible `VoiceCoachBackupV2` JSON export/import.
 
-## Build & Test
+## Self-Hosted Web Companion & Tailscale Funnel (Mac mini / Linux Server)
+Runs on `node:22-alpine` as a non-root container bound strictly to loopback (`127.0.0.1:${VOICECOACH_PORT:-8765}`) and prefixed at `/voicecoach` so you can publish it via Tailscale Funnel path routing even when all 3 root Funnel ports are already in use:
+
+```bash
+# 1. Clone into ~/projects on your Mac mini (or Linux host)
+mkdir -p ~/projects && cd ~/projects
+git clone https://github.com/sweetestsj/voicecoach.git
+cd voicecoach
+
+# 2. (Optional) Build the sideloadable Android Release APK so the Web UI can serve it
+# On Linux hosts, pass HOST_UID/HOST_GID (or pre-create app/build/outputs/apk/release)
+docker compose run --rm build
+
+# 3. Start ONLY the VoiceCoach Web Companion + APK server in the background
+docker compose up -d
+
+# 4. Verify locally before exposing
+curl -fsS http://127.0.0.1:8765/voicecoach/healthz
+
+# 5. Publish via Tailscale Funnel under /voicecoach
+tailscale funnel --bg --set-path=/voicecoach http://127.0.0.1:8765/voicecoach
+```
+
+- **Environment overrides:**
+  - `VOICECOACH_PORT` (default `8765`): host loopback port mapped to container `:8765`.
+  - `VOICECOACH_BASE_PATH` (default `/voicecoach`): URL prefix; the server handles both `${BASE_PATH}/*` and stripped `/*` paths cleanly (and `302`-redirects `/voicecoach` → `/voicecoach/` so all relative `./` assets resolve correctly).
+- **Web Companion unit & HTTP server tests:**
+  ```bash
+  # Direct Node 22 run
+  node --test web/test/*.test.mjs
+
+  # Inside Docker (without local Node)
+  docker compose run --rm web-test
+  ```
+
+## Android Build & Test
 Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 26`), or use Docker Compose for zero-local-SDK reproducible runs.
 
 ### Local Gradle
@@ -21,8 +56,8 @@ Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 
 ./gradlew :app:assembleDebug :app:assembleRelease
 ```
 
-### Docker Compose (Reproducible Testing & Release APK Builds)
-Because VoiceCoach is a 100% offline native Android app with no backend service, `docker-compose.yml` scopes Compose exclusively to ephemeral, reproducible test and APK build tasks using Temurin JDK 21 + Android SDK 35 (`platforms;android-35`, `build-tools;35.0.0`) with named Gradle/Android cache volumes:
+### Docker Compose (Reproducible Android Testing & Release APK Builds)
+Android task services (`test`, `build`, `verify`) belong to `profiles: ["android"]` so `docker compose up -d` starts **only** the `voicecoach` web service while `docker compose run --rm <task>` continues working without `--profile`:
 
 ```bash
 # Validate Compose configuration
@@ -38,7 +73,7 @@ docker compose run --rm build
 docker compose run --rm verify
 ```
 
-- **Linux Host File Ownership (Non-1000 UIDs):** Containers default to `1000:1000` (`${HOST_UID:-1000}:${HOST_GID:-1000}`) so `app/build/` and `.gradle/` are never root-owned. If your Linux UID/GID is not `1000` (e.g., `1001`), pass your host IDs:
+- **Linux Host File Ownership (Non-1000 UIDs):** Android containers default to `1000:1000` (`${HOST_UID:-1000}:${HOST_GID:-1000}`) so `app/build/` and `.gradle/` are never root-owned. On Linux, if `app/build/outputs/apk/release` does not exist yet, run `mkdir -p app/build/outputs/apk/release` (or run `docker compose run --rm build`) before `docker compose up -d` so Docker does not create a root-owned directory. If your Linux UID/GID is not `1000`, pass your host IDs:
   ```bash
   HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm test
   HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm verify

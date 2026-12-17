@@ -36,6 +36,9 @@
   - `ProgressViewModelTest` (4 tests): `DAYS_30`/`DAYS_90`/`ALL_TIME` window switching, rapid A/B clip toggle `gen++` stale-completion rejection, `onScreenStopOrLeave()` stop, SAF backup export/import banners, live `DriveViewModel` `ProgressionEngine` + `SpokenCoachIntroGenerator` integration, backup restore syncing `keepScreenOn` to `DriveViewModel` & resetting cleared range/benchmarks in `BenchmarkViewModel`, and `stopImmediateNonBlocking()` generation race regression.
   - `ProgressDashboardRobolectricTest` (2 tests): Room-backed delta cards, window tabs, A/B Voice Time Machine playback + tab-leave stop, SAF backup buttons, and slow Room startup anti-flash hold + disabled empty A/B buttons.
   - `VoiceCoachEndToEndIntegrationTest` (1 test): complete 5-step multi-day E2E journey across real `Room.inMemoryDatabaseBuilder` SQLite, Range Calibration (`G2..G4`) → zero-mic Drive Mode Media3 steering-wheel & `AudioFocus` handling, 3 `FELT_FREE` sessions (`+1` semitone nudge `G#4` + 10s Spoken Coach Intro), `TIRED` `-2` semitone SOVT recovery (`F4`), real `WarmPianoSynth` PCM → `YinPitchDetector` 4-stage Benchmark + Strain Guard + A/B Time Machine playback, and full JSON backup export → wipe → atomic restore fidelity.
+- **`web/test/*.test.mjs` — 13 tests (Node 22 `node --test`)**
+  - `core.test.mjs` (9 tests): pure ES module unit tests for `MonotonicGeneration`, MIDI/Hz/cents/note parsing & fail-closed boundaries, `sanitizeVocalRange` & *passaggio*, 4-round `buildDailyRoutine` (Lv 3–5 Ear Checks + SOVT recovery), real synthesized waveforms piped into real YIN `detectPitch`, `ScaleAccuracy`/`SustainedHold`/`StrainGuard` analyzers, `ProgressComparisonEngine` + `ProgressionEngine` + `SpokenCoachIntroGenerator`, Android-compatible `VoiceCoachBackupV2` codec + V1 migration + fail-closed invalid JSON, and pure-core static isolation check (zero DOM/network/storage/Node imports).
+  - `server.test.mjs` (4 tests): `sanitizeBasePath`, real ephemeral port `0` HTTP tests covering `/voicecoach` `302` → `/voicecoach/`, `/voicecoach/` & `/` HTML relative assets, `/voicecoach/healthz` & `/healthz`, `/voicecoach/api/status`, `/voicecoach/src/core/music.mjs` `text/javascript` MIME, Release APK streaming & 404 when absent, `405` method guard, root `BASE_PATH=""`, and strict path-traversal rejection (`/%2e%2e/server.mjs`, `/voicecoach/../../../etc/passwd`, NUL byte).
 
 ## CI Determinism
 - No wall-clock sleeps or timing-dependent assertions; injectable dispatchers (`StandardTestDispatcher` / `UnconfinedTestDispatcher`) and deterministic `CountDownLatch` coordination fixtures only.
@@ -45,31 +48,43 @@
 ## Running Tests & Builds
 Run the full local and CI verification suite from the repo root:
 ```bash
+node --test web/test/*.test.mjs
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
 ```
 
 Individual module tasks:
 ```bash
+node --test web/test/*.test.mjs
 ./gradlew :core:test
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ./gradlew :app:assembleRelease
 ```
 
-### Reproducible Docker Compose Runs (Zero Local JDK/SDK Setup)
-VoiceCoach is a 100% offline native Android app with no backend server, so `docker-compose.yml` provides ephemeral `test`, `build`, and `verify` services backed by JDK 21 + Android SDK 35:
+### Reproducible Docker Compose Runs & Live Web Service Verification
+`docker-compose.yml` provides the default `voicecoach` Web Companion service, `web-test` (`profiles: ["tools"]`), and ephemeral Android SDK 35 tasks (`test`, `build`, `verify` under `profiles: ["android"]`):
 
 ```bash
 # Validate docker-compose.yml syntax cleanly
 docker compose config -q
 
-# Run all 109 Tier 1–3 tests inside Docker
+# Run Web Companion pure core & HTTP server tests inside Docker
+docker compose run --rm web-test
+
+# Start ONLY the /voicecoach Web Companion container and verify live HTTP routes
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8765/voicecoach/healthz
+curl -fsS -I http://127.0.0.1:8765/voicecoach
+curl -fsS http://127.0.0.1:8765/voicecoach/ | head -n 5
+docker compose down
+
+# Run all 109 Android Tier 1–3 tests inside Docker
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm test
 
 # Assemble debug & minified release APKs to host app/build/outputs/apk/
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm build
 
-# Full verification: 109 tests + debug/release APKs + apksigner verify
+# Full Android verification: 109 tests + debug/release APKs + apksigner verify
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm verify
 ```
 
@@ -77,4 +92,4 @@ Notes:
 - `HOST_UID=$(id -u) HOST_GID=$(id -g)` is recommended on Linux hosts whose user ID differs from `1000` (defaults to `1000:1000`) so `app/build/` and `.gradle/` outputs remain owned by your host user.
 - Optional `VOICECOACH_KEYSTORE_FILE`, `VOICECOACH_KEYSTORE_PASSWORD`, `VOICECOACH_KEY_ALIAS`, and `VOICECOACH_KEY_PASSWORD` default to empty (falling back to debug signing) and can be passed at runtime alongside a read-only keystore volume mount.
 
-CI runs `.github/workflows/ci.yml` on every `push` to `main` and every `pull_request` targeting `main`, validating `docker compose config -q` and running `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace` under JDK 21 (`temurin`).
+CI runs `.github/workflows/ci.yml` on every `push` to `main` and every `pull_request` targeting `main`, validating `docker compose config -q`, running `node --test web/test/*.test.mjs` under Node.js 22, and running `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace` under JDK 21 (`temurin`).
