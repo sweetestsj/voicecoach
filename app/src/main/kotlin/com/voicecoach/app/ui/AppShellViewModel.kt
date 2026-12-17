@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.voicecoach.app.data.AppContainer
 import com.voicecoach.app.data.ThemePreferenceStore
+import com.voicecoach.app.data.db.VoiceCoachRepository
 import com.voicecoach.core.state.AppShellState
 import com.voicecoach.core.state.AppShellStateMachine
 import com.voicecoach.core.state.AppTab
@@ -13,6 +14,7 @@ import com.voicecoach.core.state.ThemeMode
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,6 +31,7 @@ import kotlinx.coroutines.withContext
 class AppShellViewModel(
     private val themeStore: ThemePreferenceStore,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val repository: VoiceCoachRepository? = null,
 ) : ViewModel() {
 
     private data class PendingWrite(
@@ -47,6 +50,19 @@ class AppShellViewModel(
 
     init {
         reloadPersistedTheme()
+        if (repository != null) {
+            viewModelScope.launch {
+                repository.state
+                    .drop(1)
+                    .collect { snap ->
+                        if (!snap.profile.isLoaded) return@collect
+                        val hasPending = synchronized(transitionLock) { latestPendingWrite != null }
+                        if (!hasPending) {
+                            stateMachine.setTheme(snap.profile.themeMode)
+                        }
+                    }
+            }
+        }
     }
 
     fun reloadPersistedTheme() {
@@ -57,7 +73,9 @@ class AppShellViewModel(
             val rawKey = withContext(ioDispatcher) {
                 storageMutex.withLock {
                     flushLatestPendingWriteUnderStorageLock()
-                    runCatching { themeStore.readThemeKey() }.getOrNull()
+                    val repoSnap = repository?.let { runCatching { it.ensureLoaded() }.getOrNull() }
+                    repoSnap?.profile?.themeMode?.storageKey
+                        ?: runCatching { themeStore.readThemeKey() }.getOrNull()
                 }
             }
             stateMachine.completeSettingsLoadFromKey(token, rawKey)
@@ -106,6 +124,7 @@ class AppShellViewModel(
                     }
                     if (shouldWrite) {
                         runCatching { themeStore.writeThemeKey(mode.storageKey) }
+                        repository?.let { runCatching { it.setThemeMode(mode) } }
                         synchronized(transitionLock) {
                             if (latestPendingWrite?.token == writeToken) {
                                 latestPendingWrite = null
@@ -117,7 +136,7 @@ class AppShellViewModel(
         }
     }
 
-    private fun flushLatestPendingWriteUnderStorageLock() {
+    private suspend fun flushLatestPendingWriteUnderStorageLock() {
         val pending = synchronized(transitionLock) {
             val candidate = latestPendingWrite
             if (candidate != null && writeGeneration.isCurrent(candidate.token)) {
@@ -128,6 +147,7 @@ class AppShellViewModel(
         } ?: return
 
         runCatching { themeStore.writeThemeKey(pending.mode.storageKey) }
+        repository?.let { runCatching { it.setThemeMode(pending.mode) } }
         synchronized(transitionLock) {
             if (latestPendingWrite === pending) {
                 latestPendingWrite = null
@@ -146,6 +166,7 @@ class AppShellViewModel(
                     return AppShellViewModel(
                         themeStore = container.themeStore,
                         ioDispatcher = container.ioDispatcher,
+                        repository = container.voiceCoachRepository,
                     ) as T
                 }
             }

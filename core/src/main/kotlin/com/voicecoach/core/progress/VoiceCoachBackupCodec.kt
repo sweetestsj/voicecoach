@@ -392,7 +392,7 @@ object VoiceCoachBackupCodec {
         return result
     }
 
-    internal fun sanitizeClipRelativePath(raw: String?): String? {
+    fun sanitizeClipRelativePath(raw: String?): String? {
         val trimmed = raw?.trim() ?: return null
         if (trimmed.isEmpty() || trimmed.length > MAX_CLIP_PATH_CHARS) return null
         if (trimmed.startsWith('/') || trimmed.startsWith('\\')) return null

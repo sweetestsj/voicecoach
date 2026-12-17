@@ -3,34 +3,22 @@ package com.voicecoach.app.ui
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ShowChart
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DirectionsCar
-import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
@@ -41,17 +29,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.voicecoach.app.ui.benchmark.BenchmarkMode
 import com.voicecoach.app.ui.benchmark.BenchmarkScreen
 import com.voicecoach.app.ui.benchmark.BenchmarkUiState
 import com.voicecoach.app.ui.drive.DriveModeScreen
 import com.voicecoach.app.ui.drive.DriveUiState
+import com.voicecoach.app.ui.progress.ProgressDashboardScreen
+import com.voicecoach.app.ui.progress.ProgressUiState
 import com.voicecoach.app.ui.theme.DarkBackground
 import com.voicecoach.app.ui.theme.LocalReducedMotion
 import com.voicecoach.app.ui.theme.VoiceCoachTheme
-import com.voicecoach.core.CoreVersion
 import com.voicecoach.core.music.VoiceFeel
+import com.voicecoach.core.progress.ComparisonWindow
 import com.voicecoach.core.state.AppShellState
 import com.voicecoach.core.state.AppTab
 import com.voicecoach.core.state.ThemeMode
@@ -82,8 +71,19 @@ fun VoiceCoachApp(
     onBenchmarkAdvanceStage: () -> Unit = {},
     onBenchmarkCancelActiveWork: () -> Unit = {},
     onBenchmarkScreenStopOrLeave: () -> Unit = {},
+    progressUiState: ProgressUiState = ProgressUiState(isLoaded = true),
+    onProgressSelectWindow: (ComparisonWindow) -> Unit = {},
+    onProgressToggleBaselineClip: () -> Unit = {},
+    onProgressToggleCurrentClip: () -> Unit = {},
+    onProgressExportBackup: () -> Unit = {},
+    onProgressImportBackup: () -> Unit = {},
+    onProgressScreenStopOrLeave: () -> Unit = {},
 ) {
-    if (!uiState.isSettingsLoaded || !driveUiState.isLoaded || !benchmarkUiState.isLoaded) {
+    if (!uiState.isSettingsLoaded ||
+        !driveUiState.isLoaded ||
+        !benchmarkUiState.isLoaded ||
+        !progressUiState.isLoaded
+    ) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -177,7 +177,6 @@ fun VoiceCoachApp(
                     TabContent(
                         tab = uiState.selectedTab,
                         themeMode = uiState.themeMode,
-                        reducedMotion = true,
                         driveUiState = driveUiState,
                         onDriveStart = onDriveStart,
                         onDriveTogglePlayPause = onDriveTogglePlayPause,
@@ -197,6 +196,13 @@ fun VoiceCoachApp(
                         onBenchmarkAdvanceStage = onBenchmarkAdvanceStage,
                         onBenchmarkCancelActiveWork = onBenchmarkCancelActiveWork,
                         onBenchmarkScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
+                        progressUiState = progressUiState,
+                        onProgressSelectWindow = onProgressSelectWindow,
+                        onProgressToggleBaselineClip = onProgressToggleBaselineClip,
+                        onProgressToggleCurrentClip = onProgressToggleCurrentClip,
+                        onProgressExportBackup = onProgressExportBackup,
+                        onProgressImportBackup = onProgressImportBackup,
+                        onProgressScreenStopOrLeave = onProgressScreenStopOrLeave,
                     )
                 } else {
                     Crossfade(
@@ -207,7 +213,6 @@ fun VoiceCoachApp(
                         TabContent(
                             tab = tab,
                             themeMode = uiState.themeMode,
-                            reducedMotion = false,
                             driveUiState = driveUiState,
                             onDriveStart = onDriveStart,
                             onDriveTogglePlayPause = onDriveTogglePlayPause,
@@ -227,6 +232,13 @@ fun VoiceCoachApp(
                             onBenchmarkAdvanceStage = onBenchmarkAdvanceStage,
                             onBenchmarkCancelActiveWork = onBenchmarkCancelActiveWork,
                             onBenchmarkScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
+                            progressUiState = progressUiState,
+                            onProgressSelectWindow = onProgressSelectWindow,
+                            onProgressToggleBaselineClip = onProgressToggleBaselineClip,
+                            onProgressToggleCurrentClip = onProgressToggleCurrentClip,
+                            onProgressExportBackup = onProgressExportBackup,
+                            onProgressImportBackup = onProgressImportBackup,
+                            onProgressScreenStopOrLeave = onProgressScreenStopOrLeave,
                         )
                     }
                 }
@@ -239,7 +251,6 @@ fun VoiceCoachApp(
 private fun TabContent(
     tab: AppTab,
     themeMode: ThemeMode,
-    reducedMotion: Boolean,
     driveUiState: DriveUiState,
     onDriveStart: () -> Unit,
     onDriveTogglePlayPause: () -> Unit,
@@ -259,6 +270,13 @@ private fun TabContent(
     onBenchmarkAdvanceStage: () -> Unit,
     onBenchmarkCancelActiveWork: () -> Unit,
     onBenchmarkScreenStopOrLeave: () -> Unit,
+    progressUiState: ProgressUiState,
+    onProgressSelectWindow: (ComparisonWindow) -> Unit,
+    onProgressToggleBaselineClip: () -> Unit,
+    onProgressToggleCurrentClip: () -> Unit,
+    onProgressExportBackup: () -> Unit,
+    onProgressImportBackup: () -> Unit,
+    onProgressScreenStopOrLeave: () -> Unit,
 ) {
     when (tab) {
         AppTab.DRIVE -> DriveModeScreen(
@@ -286,125 +304,21 @@ private fun TabContent(
             onScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
         )
 
-        AppTab.PROGRESS -> PlaceholderScreen(
-            testTag = "screen_progress",
-            eyebrow = "COACH & BACKUP · PHASE 3b",
-            title = "Progress Coach",
-            subtitle = "Objective Today vs. 30/90-day comparisons and offline SAF backup.",
-            highlights = listOf(
-                "Rule-based progression engine tuning daily drills from your benchmark and check-ins.",
-                "Voice Time Machine A/B playback comparing today's clip with baseline recordings.",
-                "Storage Access Framework JSON backup export and fail-closed schema import.",
-            ),
-            badge = "Core Schema v${CoreVersion.SCHEMA_VERSION}",
+        AppTab.PROGRESS -> ProgressDashboardScreen(
+            uiState = progressUiState,
             themeMode = themeMode,
-            reducedMotion = reducedMotion,
+            onSelectWindow = onProgressSelectWindow,
+            onToggleBaselineClip = onProgressToggleBaselineClip,
+            onToggleCurrentClip = onProgressToggleCurrentClip,
+            onExportBackupClick = onProgressExportBackup,
+            onImportBackupClick = onProgressImportBackup,
+            onScreenStopOrLeave = onProgressScreenStopOrLeave,
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun PlaceholderScreen(
-    testTag: String,
-    eyebrow: String,
-    title: String,
-    subtitle: String,
-    highlights: List<String>,
-    badge: String,
-    themeMode: ThemeMode,
-    reducedMotion: Boolean,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp)
-            .testTag(testTag),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Text(
-            text = eyebrow,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-
-        ElevatedCard(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = "Planned Capabilities",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                highlights.forEach { line ->
-                    Text(
-                        text = "• $line",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-
-        OutlinedCard(
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = "Shell Status",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    AssistChip(
-                        onClick = {},
-                        enabled = false,
-                        label = { Text(badge, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                    AssistChip(
-                        onClick = {},
-                        enabled = false,
-                        label = {
-                            val modeLabel = if (themeMode == ThemeMode.DARK) "Dark" else "Warm Light"
-                            Text(
-                                text = "$modeLabel · ${if (reducedMotion) "Reduced Motion" else "Standard Motion"}",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
 private fun AppTab.icon(): ImageVector = when (this) {
     AppTab.DRIVE -> Icons.Outlined.DirectionsCar
-    AppTab.BENCHMARK -> Icons.Outlined.Mic
-    AppTab.PROGRESS -> Icons.Outlined.Insights
+    AppTab.BENCHMARK -> Icons.Outlined.GraphicEq
+    AppTab.PROGRESS -> Icons.AutoMirrored.Outlined.ShowChart
 }
