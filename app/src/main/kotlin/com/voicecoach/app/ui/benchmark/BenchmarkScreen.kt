@@ -286,7 +286,7 @@ private fun RangeCalibrationCard(
 
             Button(
                 onClick = onAction,
-                enabled = uiState.hasMicPermission,
+                enabled = uiState.isLoaded && uiState.hasMicPermission,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 56.dp)
@@ -345,7 +345,7 @@ private fun WeeklyBenchmarkCard(
                 )
                 Button(
                     onClick = onStartWeeklyBenchmark,
-                    enabled = uiState.hasMicPermission,
+                    enabled = uiState.isLoaded && uiState.hasMicPermission,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 56.dp)
@@ -464,13 +464,23 @@ private fun LiveNoteReadout(
         ?: "--"
     val centsText = if (latestFrame != null && latestFrame.isVoiced) {
         val targetHz = targetMidi?.let { NoteMath.midiToHz(it) }
-        val signedCents = if (targetHz != null && targetHz > 0.0) {
+        val signedCents = (if (targetHz != null && targetHz > 0.0) {
             NoteMath.centsBetween(latestFrame.frequencyHz, targetHz) ?: latestFrame.centsError
         } else {
             latestFrame.centsError
+        }).takeIf { it.isFinite() }
+        val safeRmsDb = latestFrame.rmsDb.takeIf { it.isFinite() }?.coerceIn(-120.0, 0.0)
+        when {
+            signedCents != null && safeRmsDb != null -> {
+                val sign = if (signedCents >= 0.0) "+" else ""
+                String.format(Locale.ROOT, "%s%.0f cents · %.0f dB", sign, signedCents, safeRmsDb)
+            }
+            signedCents != null -> {
+                val sign = if (signedCents >= 0.0) "+" else ""
+                String.format(Locale.ROOT, "%s%.0f cents", sign, signedCents)
+            }
+            else -> "Listening for clear vocal tone..."
         }
-        val sign = if (signedCents >= 0.0) "+" else ""
-        String.format(Locale.ROOT, "%s%.0f cents · %.0f dB", sign, signedCents, latestFrame.rmsDb)
     } else {
         "Listening for clear vocal tone..."
     }
@@ -501,6 +511,12 @@ private fun BenchmarkSummaryCard(
     summary: BenchmarkSummary,
     clipPath: String?,
 ) {
+    val safePitchError = summary.avgPitchErrorCents.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+    val safeStability = summary.holdStabilityPercent
+        .takeIf { it.isFinite() }
+        ?.coerceIn(0.0, 100.0)
+        ?.roundToInt()
+        ?: 0
     OutlinedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -519,13 +535,13 @@ private fun BenchmarkSummaryCard(
                 text = String.format(
                     Locale.ROOT,
                     "5-Tone Pitch Error: ±%.1f cents",
-                    summary.avgPitchErrorCents,
+                    safePitchError,
                 ),
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Hold Stability: ${summary.holdStabilityPercent.roundToInt()}% · Onset Scoop: ${if (summary.hasOnsetScoop) "Detected" else "Clean"} · Flat Drift: ${if (summary.hasFlatDrift) "Detected" else "Steady"}",
+                text = "Hold Stability: $safeStability% · Onset Scoop: ${if (summary.hasOnsetScoop) "Detected" else "Clean"} · Flat Drift: ${if (summary.hasFlatDrift) "Detected" else "Steady"}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

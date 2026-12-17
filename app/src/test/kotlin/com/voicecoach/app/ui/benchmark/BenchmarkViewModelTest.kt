@@ -481,6 +481,246 @@ class BenchmarkViewModelTest {
         assertNull(corrupted.latestBenchmarkSummary)
     }
 
+    @Test
+    fun cancelDuringInFlightStage4StartRecordingDeletesClipAndNeverKillsSession2() {
+        val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val mainTracker = TrackingCoroutineDispatcher(mainDelegate)
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        Dispatchers.setMain(mainTracker)
+
+        try {
+            val start1Entered = CountDownLatch(1)
+            val allowStart1Finish = CountDownLatch(1)
+            val cancel1Entered = CountDownLatch(1)
+            val allowCancel1Finish = CountDownLatch(1)
+            val startCallCount = AtomicInteger(0)
+            val cancelCallCount = AtomicInteger(0)
+            val activeClip = AtomicReference<String?>(null)
+            val stage4StartedSession2 = CountDownLatch(1)
+
+            val clipRecorder = object : VoiceClipRecorder {
+                override suspend fun startRecording(clipId: String): Boolean {
+                    val call = startCallCount.incrementAndGet()
+                    if (call == 1) {
+                        start1Entered.countDown()
+                        assertTrue(allowStart1Finish.await(5, TimeUnit.SECONDS))
+                        activeClip.set(clipId)
+                        return true
+                    }
+                    activeClip.set(clipId)
+                    stage4StartedSession2.countDown()
+                    return true
+                }
+
+                override suspend fun stopAndSave(): ClipRecordingResult {
+                    val saved = activeClip.getAndSet(null)
+                    return if (saved != null) {
+                        ClipRecordingResult.Saved("/files/voice_clips/$saved.m4a", 10_000L)
+                    } else {
+                        ClipRecordingResult.Failed("No active recording")
+                    }
+                }
+
+                override suspend fun cancelAndDelete() {
+                    val call = cancelCallCount.incrementAndGet()
+                    activeClip.set(null)
+                    if (call == 1) {
+                        cancel1Entered.countDown()
+                        assertTrue(allowCancel1Finish.await(5, TimeUnit.SECONDS))
+                    }
+                }
+            }
+
+            val pitchFlow = MutableSharedFlow<PitchFrameResult>(extraBufferCapacity = 16)
+            val vm = BenchmarkViewModel(
+                micPitchSource = object : MicPitchSource {
+                    override val sampleRateHz: Int = sampleRate
+                    override fun pitchFrames(): Flow<PitchFrameResult> = pitchFlow
+                    override fun stop() = Unit
+                },
+                voiceClipRecorder = clipRecorder,
+                ioDispatcher = ioTracker,
+                clockEpochMs = { 5000L + startCallCount.get() },
+                initialHasMicPermission = true,
+            )
+            runBlocking { withTimeout(5_000) { vm.uiState.first { it.isLoaded } } }
+            ioTracker.awaitIdle()
+            mainTracker.awaitIdle()
+
+            // Bug #1: Advance Session #1 to Stage 4, then cancel while startRecording() is suspended.
+            vm.startWeeklyBenchmark()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage() // Stage 4 -> enters startRecording #1
+            assertTrue(start1Entered.await(5, TimeUnit.SECONDS))
+            assertFalse(vm.uiState.value.isRecordingClip)
+
+            vm.onScreenStopOrLeave() // cancels while startRecording #1 is still in flight
+            allowStart1Finish.countDown()
+            assertTrue("Cancelled in-flight startRecording must call cancelAndDelete()", cancel1Entered.await(5, TimeUnit.SECONDS))
+
+            // Bug #2: While Session #1's cancelAndDelete() is stalled, start Session #2 -> Stage 4.
+            vm.startWeeklyBenchmark()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage()
+            allowCancel1Finish.countDown()
+
+            assertTrue(stage4StartedSession2.await(5, TimeUnit.SECONDS))
+            ioTracker.awaitIdle()
+            mainTracker.awaitIdle()
+
+            assertTrue("Session #2 clip recording must remain active", vm.uiState.value.isRecordingClip)
+            assertNotNull("Session #2 clip must not be wiped by Session #1 cleanup", activeClip.get())
+            assertEquals(1, cancelCallCount.get())
+
+            // Finishing Session #2 saves its .m4a clip cleanly.
+            vm.advanceWeeklyStage()
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.checkState.stage == BenchmarkStage.COMPLETED }
+                }
+            }
+            ioTracker.awaitIdle()
+            mainTracker.awaitIdle()
+            assertNotNull(vm.uiState.value.savedClipPath)
+        } finally {
+            Dispatchers.resetMain()
+            ioDelegate.close()
+            mainDelegate.close()
+        }
+    }
+
+    @Test
+    fun doubleTappingFinishInStage4IsIdempotentAndPreservesSavedClipPath() {
+        val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val mainTracker = TrackingCoroutineDispatcher(mainDelegate)
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        Dispatchers.setMain(mainTracker)
+
+        try {
+            val stopEntered = CountDownLatch(1)
+            val allowStopFinish = CountDownLatch(1)
+            val stopCalls = AtomicInteger(0)
+            val store = InMemoryVocalProfilePreferenceStore()
+
+            val clipRecorder = object : VoiceClipRecorder {
+                private var currentClip: String? = null
+                override suspend fun startRecording(clipId: String): Boolean {
+                    currentClip = "/files/voice_clips/$clipId.m4a"
+                    return true
+                }
+
+                override suspend fun stopAndSave(): ClipRecordingResult {
+                    stopCalls.incrementAndGet()
+                    stopEntered.countDown()
+                    assertTrue(allowStopFinish.await(5, TimeUnit.SECONDS))
+                    val path = currentClip
+                    currentClip = null
+                    return if (path != null) {
+                        ClipRecordingResult.Saved(path, 12_000L)
+                    } else {
+                        ClipRecordingResult.Failed("No active clip")
+                    }
+                }
+
+                override suspend fun cancelAndDelete() {
+                    currentClip = null
+                }
+            }
+
+            val pitchFlow = MutableSharedFlow<PitchFrameResult>(extraBufferCapacity = 16)
+            val vm = BenchmarkViewModel(
+                micPitchSource = object : MicPitchSource {
+                    override val sampleRateHz: Int = sampleRate
+                    override fun pitchFrames(): Flow<PitchFrameResult> = pitchFlow
+                    override fun stop() = Unit
+                },
+                voiceClipRecorder = clipRecorder,
+                vocalProfileStore = store,
+                ioDispatcher = ioTracker,
+                clockEpochMs = { 777L },
+                initialHasMicPermission = true,
+            )
+            runBlocking { withTimeout(5_000) { vm.uiState.first { it.isLoaded } } }
+
+            vm.startWeeklyBenchmark()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage()
+            vm.advanceWeeklyStage()
+            runBlocking { withTimeout(5_000) { vm.uiState.first { it.isRecordingClip } } }
+
+            // Tap Finish #1 -> stalls inside stopAndSave(); Tap Finish #2 must be an idempotent no-op.
+            vm.advanceWeeklyStage()
+            assertTrue(stopEntered.await(5, TimeUnit.SECONDS))
+            vm.advanceWeeklyStage()
+
+            allowStopFinish.countDown()
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.checkState.stage == BenchmarkStage.COMPLETED }
+                }
+            }
+            ioTracker.awaitIdle()
+            mainTracker.awaitIdle()
+
+            assertEquals(1, stopCalls.get())
+            assertNotNull(vm.uiState.value.savedClipPath)
+            assertEquals(vm.uiState.value.savedClipPath, store.readSnapshot().latestClipPath)
+        } finally {
+            Dispatchers.resetMain()
+            ioDelegate.close()
+            mainDelegate.close()
+        }
+    }
+
+    @Test
+    fun lockLowNoteClearsStaleLatestFrameSoImmediateLockHighFailsClosed() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val pitchFlow = MutableSharedFlow<PitchFrameResult>(extraBufferCapacity = 16)
+        val store = InMemoryVocalProfilePreferenceStore()
+
+        val vm = BenchmarkViewModel(
+            micPitchSource = object : MicPitchSource {
+                override val sampleRateHz: Int = sampleRate
+                override fun pitchFrames(): Flow<PitchFrameResult> = pitchFlow
+                override fun stop() = Unit
+            },
+            voiceClipRecorder = object : VoiceClipRecorder {
+                override suspend fun startRecording(clipId: String): Boolean = false
+                override suspend fun stopAndSave(): ClipRecordingResult = ClipRecordingResult.Cancelled
+                override suspend fun cancelAndDelete() = Unit
+            },
+            vocalProfileStore = store,
+            ioDispatcher = dispatcher,
+            initialHasMicPermission = true,
+        )
+        advanceUntilIdle()
+
+        vm.startRangeCalibration()
+        runCurrent()
+        val g2 = detector.detect(synthesizeHarmonicWave(NoteMath.midiToHz(43), 0.35), sampleRate)
+        assertTrue(pitchFlow.tryEmit(g2))
+        runCurrent()
+        assertNotNull(vm.uiState.value.latestFrame)
+
+        vm.lockLowNote()
+        runCurrent()
+        assertEquals(CalibrationPhase.CAPTURING_HIGH, vm.uiState.value.calibrationPhase)
+        assertNull("lockLowNote() must clear stale latestFrame", vm.uiState.value.latestFrame)
+        assertTrue(vm.uiState.value.pitchTrace.isEmpty())
+
+        // Immediate lockHighNoteAndSave() with no fresh CAPTURING_HIGH frames must fail closed.
+        vm.lockHighNoteAndSave()
+        runCurrent()
+        assertEquals(CalibrationPhase.CAPTURING_HIGH, vm.uiState.value.calibrationPhase)
+        assertNotNull(vm.uiState.value.errorMessage)
+        assertNull(store.readSnapshot().calibratedRange)
+    }
+
     private fun synthesizeHarmonicWave(frequencyHz: Double, amplitude: Double): FloatArray {
         return FloatArray(2_048) { i ->
             val t = i.toDouble() / sampleRate.toDouble()

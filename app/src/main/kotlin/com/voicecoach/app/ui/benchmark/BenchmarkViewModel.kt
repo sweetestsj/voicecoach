@@ -18,10 +18,12 @@ import com.voicecoach.core.state.BenchmarkCheckStateMachine
 import com.voicecoach.core.state.BenchmarkStage
 import com.voicecoach.core.state.BenchmarkSummary
 import com.voicecoach.core.state.MonotonicGeneration
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -96,11 +98,13 @@ class BenchmarkViewModel(
     )
 
     private val storageMutex = Mutex()
+    private val clipLifecycleMutex = Mutex()
     private val transitionLock = Any()
     private val loadGeneration = MonotonicGeneration(0L)
     private val rangeWriteGen = MonotonicGeneration(0L)
     private val benchmarkWriteGen = MonotonicGeneration(0L)
     private val captureGeneration = MonotonicGeneration(0L)
+    private val clipOpGeneration = MonotonicGeneration(0L)
 
     private val stateMachine = BenchmarkCheckStateMachine(clockEpochMs = clockEpochMs)
     private val calibrationMidis = mutableListOf<Int>()
@@ -109,6 +113,8 @@ class BenchmarkViewModel(
     private var latestPendingBenchmarkWrite: PendingBenchmarkWrite? = null
     private var micJob: Job? = null
     private var clipLaunchJob: Job? = null
+    private var activeRecordingToken: Long = 0L
+    private var isFinalizingStage4: Boolean = false
     private var activePromptTargets: List<Int> = emptyList()
     private var activePromptIndex: Int = 0
 
@@ -186,7 +192,9 @@ class BenchmarkViewModel(
     }
 
     fun startRangeCalibration() {
-        if (!_uiState.value.hasMicPermission) {
+        val current = _uiState.value
+        if (!current.isLoaded) return
+        if (!current.hasMicPermission) {
             _uiState.update {
                 it.copy(errorMessage = "Enable microphone access while parked to calibrate your range.")
             }
@@ -216,7 +224,10 @@ class BenchmarkViewModel(
         if (current.calibrationPhase != CalibrationPhase.CAPTURING_LOW) return
 
         val lowMidi = synchronized(transitionLock) {
-            val picked = pickStableMidiLocked() ?: current.latestFrame?.takeIf { it.isVoiced }?.nearestMidi
+            val picked = pickStableMidiLocked()
+                ?: current.latestFrame?.takeIf {
+                    it.isVoiced && it.confidence >= MIN_CALIBRATION_CONFIDENCE
+                }?.nearestMidi
             if (picked == null || picked !in VocalRange.MIN_SUPPORTED_MIDI..VocalRange.MAX_SUPPORTED_MIDI) {
                 null
             } else {
@@ -236,6 +247,7 @@ class BenchmarkViewModel(
             it.copy(
                 calibrationPhase = CalibrationPhase.CAPTURING_HIGH,
                 capturedLowMidi = lowMidi,
+                latestFrame = null,
                 pitchTrace = emptyList(),
                 errorMessage = null,
                 statusMessage = "Low note ${NoteMath.formatMidiNote(lowMidi)} locked. Now sing your highest comfortable note.",
@@ -249,7 +261,9 @@ class BenchmarkViewModel(
         val lowMidi = current.capturedLowMidi ?: return
 
         val highMidi = synchronized(transitionLock) {
-            pickStableMidiLocked() ?: current.latestFrame?.takeIf { it.isVoiced }?.nearestMidi
+            pickStableMidiLocked() ?: current.latestFrame?.takeIf {
+                it.isVoiced && it.confidence >= MIN_CALIBRATION_CONFIDENCE
+            }?.nearestMidi
         }
         if (highMidi == null || highMidi !in VocalRange.MIN_SUPPORTED_MIDI..VocalRange.MAX_SUPPORTED_MIDI) {
             _uiState.update {
@@ -291,7 +305,9 @@ class BenchmarkViewModel(
     }
 
     fun startWeeklyBenchmark() {
-        if (!_uiState.value.hasMicPermission) {
+        val current = _uiState.value
+        if (!current.isLoaded) return
+        if (!current.hasMicPermission) {
             _uiState.update {
                 it.copy(errorMessage = "Enable microphone access while parked to run the Weekly Benchmark.")
             }
@@ -431,23 +447,22 @@ class BenchmarkViewModel(
     }
 
     fun cancelActiveWork(status: String? = null) {
-        captureGeneration.next()
+        synchronized(transitionLock) {
+            captureGeneration.next()
+            clipOpGeneration.next()
+            isFinalizingStage4 = false
+            calibrationMidis.clear()
+            activePromptTargets = emptyList()
+            activePromptIndex = 0
+        }
         micJob?.cancel()
         micJob = null
         clipLaunchJob?.cancel()
         clipLaunchJob = null
         micPitchSource.stop()
         stateMachine.cancel()
+        cleanupStaleClipAsync()
 
-        val shouldCancelClip = _uiState.value.isRecordingClip
-        if (shouldCancelClip) {
-            cleanupClipAsync()
-        }
-        synchronized(transitionLock) {
-            calibrationMidis.clear()
-            activePromptTargets = emptyList()
-            activePromptIndex = 0
-        }
         _uiState.update { current ->
             current.copy(
                 isListening = false,
@@ -473,12 +488,16 @@ class BenchmarkViewModel(
     }
 
     override fun onCleared() {
-        captureGeneration.next()
+        synchronized(transitionLock) {
+            captureGeneration.next()
+            clipOpGeneration.next()
+            isFinalizingStage4 = false
+        }
         micJob?.cancel()
         clipLaunchJob?.cancel()
         micPitchSource.stop()
         stateMachine.cancel()
-        cleanupClipAsync()
+        cleanupStaleClipAsync()
         super.onCleared()
     }
 
@@ -580,30 +599,80 @@ class BenchmarkViewModel(
         expectedSessionGen: Long,
         expectedStageGen: Long,
     ) {
-        val captureToken = synchronized(transitionLock) { captureGeneration.current() }
+        val (captureToken, clipToken) = synchronized(transitionLock) {
+            captureGeneration.current() to clipOpGeneration.next()
+        }
         clipLaunchJob = viewModelScope.launch {
-            val clipId = "bench_${expectedSessionGen}_${clockEpochMs()}"
-            val started = runCatching {
-                voiceClipRecorder.startRecording(clipId)
-            }.getOrDefault(false)
+            clipLifecycleMutex.withLock {
+                // Clean up any stale prior recording before checking validity of this new Stage 4 start.
+                cleanupStaleActiveClipUnderLock()
 
-            val snap = stateMachine.current
-            if (!captureGeneration.isCurrent(captureToken) ||
-                snap.sessionGeneration != expectedSessionGen ||
-                snap.stageGeneration != expectedStageGen ||
-                snap.stage != BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
-            ) {
-                if (started) {
-                    cleanupClipAsync()
+                val snapBefore = stateMachine.current
+                val stillCurrentBeforeStart = synchronized(transitionLock) {
+                    captureGeneration.isCurrent(captureToken) &&
+                        clipOpGeneration.isCurrent(clipToken)
                 }
-                return@launch
-            }
+                if (!stillCurrentBeforeStart ||
+                    snapBefore.sessionGeneration != expectedSessionGen ||
+                    snapBefore.stageGeneration != expectedStageGen ||
+                    snapBefore.stage != BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
+                ) {
+                    return@withLock
+                }
 
-            _uiState.update { current ->
-                current.copy(
-                    isRecordingClip = started,
-                    errorMessage = if (started) null else "Audio clip recorder unavailable; you can still finish summary.",
-                )
+                val clipId = "bench_${expectedSessionGen}_${clockEpochMs()}"
+                val started = withContext(NonCancellable) {
+                    val ok = try {
+                        voiceClipRecorder.startRecording(clipId)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        false
+                    }
+                    if (!ok) {
+                        false
+                    } else {
+                        val snapAfter = stateMachine.current
+                        val stillValid = synchronized(transitionLock) {
+                            captureGeneration.isCurrent(captureToken) &&
+                                clipOpGeneration.isCurrent(clipToken)
+                        } &&
+                            snapAfter.sessionGeneration == expectedSessionGen &&
+                            snapAfter.stageGeneration == expectedStageGen &&
+                            snapAfter.stage == BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
+
+                        if (!stillValid) {
+                            // Session was cancelled or superseded while startRecording() was in flight:
+                            // immediately cancel & delete so MediaRecorder never leaks.
+                            runCatching { voiceClipRecorder.cancelAndDelete() }
+                            false
+                        } else {
+                            synchronized(transitionLock) {
+                                activeRecordingToken = clipToken
+                            }
+                            true
+                        }
+                    }
+                }
+
+                val stillActive = synchronized(transitionLock) {
+                    captureGeneration.isCurrent(captureToken) &&
+                        clipOpGeneration.isCurrent(clipToken)
+                } &&
+                    stateMachine.current.let {
+                        it.sessionGeneration == expectedSessionGen &&
+                            it.stageGeneration == expectedStageGen &&
+                            it.stage == BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
+                    }
+
+                if (stillActive) {
+                    _uiState.update { current ->
+                        current.copy(
+                            isRecordingClip = started,
+                            errorMessage = if (started) null else "Audio clip recorder unavailable; you can still finish summary.",
+                        )
+                    }
+                }
             }
         }
     }
@@ -613,65 +682,90 @@ class BenchmarkViewModel(
         expectedStageGen: Long,
     ) {
         val pendingLaunch = clipLaunchJob
-        val finishToken = captureGeneration.next()
+        val finishCaptureToken = synchronized(transitionLock) {
+            if (isFinalizingStage4) return
+            isFinalizingStage4 = true
+            captureGeneration.current()
+        }
         clipLaunchJob = viewModelScope.launch {
-            pendingLaunch?.join()
-            if (!captureGeneration.isCurrent(finishToken)) {
-                return@launch
-            }
-            val currentSnapBeforeStop = stateMachine.current
-            if (currentSnapBeforeStop.sessionGeneration != expectedSessionGen ||
-                currentSnapBeforeStop.stageGeneration != expectedStageGen ||
-                currentSnapBeforeStop.stage != BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
-            ) {
-                return@launch
-            }
+            try {
+                pendingLaunch?.join()
+                clipLifecycleMutex.withLock {
+                    val stillValidBeforeStop = synchronized(transitionLock) {
+                        captureGeneration.isCurrent(finishCaptureToken)
+                    }
+                    val snapBeforeStop = stateMachine.current
+                    if (!stillValidBeforeStop ||
+                        snapBeforeStop.sessionGeneration != expectedSessionGen ||
+                        snapBeforeStop.stageGeneration != expectedStageGen ||
+                        snapBeforeStop.stage != BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP
+                    ) {
+                        return@withLock
+                    }
 
-            val clipPath = if (_uiState.value.isRecordingClip) {
-                when (val result = runCatching { voiceClipRecorder.stopAndSave() }.getOrNull()) {
-                    is ClipRecordingResult.Saved -> result.filePath
-                    else -> null
-                }
-            } else {
-                null
-            }
+                    val hadRecording = synchronized(transitionLock) {
+                        val has = activeRecordingToken != 0L && clipOpGeneration.isCurrent(activeRecordingToken)
+                        if (has) {
+                            activeRecordingToken = 0L
+                        }
+                        has
+                    }
+                    val clipPath = if (hadRecording || _uiState.value.isRecordingClip) {
+                        when (val result = withContext(NonCancellable) {
+                            runCatching { voiceClipRecorder.stopAndSave() }.getOrNull()
+                        }) {
+                            is ClipRecordingResult.Saved -> result.filePath
+                            else -> null
+                        }
+                    } else {
+                        null
+                    }
 
-            val currentSnap = stateMachine.current
-            if (!captureGeneration.isCurrent(finishToken) ||
-                currentSnap.sessionGeneration != expectedSessionGen ||
-                currentSnap.stageGeneration != expectedStageGen
-            ) {
-                return@launch
-            }
+                    val currentSnap = stateMachine.current
+                    val stillValidAfterStop = synchronized(transitionLock) {
+                        captureGeneration.isCurrent(finishCaptureToken)
+                    }
+                    if (!stillValidAfterStop ||
+                        currentSnap.sessionGeneration != expectedSessionGen ||
+                        currentSnap.stageGeneration != expectedStageGen
+                    ) {
+                        return@withLock
+                    }
 
-            if (stateMachine.advanceStage(expectedSessionGen, expectedStageGen)) {
-                val summary = stateMachine.current.summary
-                if (summary != null) {
-                    val pending = synchronized(transitionLock) {
-                        loadGeneration.next()
-                        val writeToken = benchmarkWriteGen.next()
-                        PendingBenchmarkWrite(
-                            token = writeToken,
-                            summary = summary,
-                            clipPath = clipPath,
-                        ).also {
-                            latestPendingBenchmarkWrite = it
+                    if (stateMachine.advanceStage(expectedSessionGen, expectedStageGen)) {
+                        val summary = stateMachine.current.summary
+                        if (summary != null) {
+                            val pending = synchronized(transitionLock) {
+                                loadGeneration.next()
+                                val writeToken = benchmarkWriteGen.next()
+                                PendingBenchmarkWrite(
+                                    token = writeToken,
+                                    summary = summary,
+                                    clipPath = clipPath,
+                                ).also {
+                                    latestPendingBenchmarkWrite = it
+                                }
+                            }
+                            _uiState.update {
+                                it.copy(
+                                    isRecordingClip = false,
+                                    isListening = false,
+                                    latestSavedSummary = summary,
+                                    savedClipPath = clipPath,
+                                    statusMessage = if (clipPath != null) {
+                                        "Benchmark saved with Voice Time Machine .m4a clip."
+                                    } else {
+                                        "Benchmark summary saved."
+                                    },
+                                )
+                            }
+                            persistBenchmarkAsync(pending)
                         }
                     }
-                    _uiState.update {
-                        it.copy(
-                            isRecordingClip = false,
-                            isListening = false,
-                            latestSavedSummary = summary,
-                            savedClipPath = clipPath,
-                            statusMessage = if (clipPath != null) {
-                                "Benchmark saved with Voice Time Machine .m4a clip."
-                            } else {
-                                "Benchmark summary saved."
-                            },
-                        )
-                    }
-                    persistBenchmarkAsync(pending)
+                }
+            } finally {
+                synchronized(transitionLock) {
+                    isFinalizingStage4 = false
                 }
             }
         }
@@ -685,9 +779,28 @@ class BenchmarkViewModel(
         _uiState.update { it.copy(isListening = false) }
     }
 
-    private fun cleanupClipAsync() {
+    private fun cleanupStaleClipAsync() {
         CoroutineScope(SupervisorJob() + ioDispatcher).launch {
-            runCatching { voiceClipRecorder.cancelAndDelete() }
+            clipLifecycleMutex.withLock {
+                cleanupStaleActiveClipUnderLock()
+            }
+        }
+    }
+
+    private suspend fun cleanupStaleActiveClipUnderLock() {
+        val staleToken = synchronized(transitionLock) {
+            val token = activeRecordingToken
+            if (token != 0L && !clipOpGeneration.isCurrent(token)) {
+                activeRecordingToken = 0L
+                token
+            } else {
+                0L
+            }
+        }
+        if (staleToken != 0L) {
+            withContext(NonCancellable) {
+                runCatching { voiceClipRecorder.cancelAndDelete() }
+            }
         }
     }
 

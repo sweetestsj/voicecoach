@@ -71,7 +71,7 @@ fun VoiceCoachApp(
     onDriveEndSession: () -> Unit = {},
     onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit = {},
     onDriveToggleKeepScreenOn: () -> Unit = {},
-    benchmarkUiState: BenchmarkUiState = BenchmarkUiState(),
+    benchmarkUiState: BenchmarkUiState = BenchmarkUiState(isLoaded = true),
     onBenchmarkRequestMicPermission: () -> Unit = {},
     onBenchmarkSelectMode: (BenchmarkMode) -> Unit = {},
     onBenchmarkStartCalibration: () -> Unit = {},
@@ -83,7 +83,7 @@ fun VoiceCoachApp(
     onBenchmarkCancelActiveWork: () -> Unit = {},
     onBenchmarkScreenStopOrLeave: () -> Unit = {},
 ) {
-    if (!uiState.isSettingsLoaded || !driveUiState.isLoaded) {
+    if (!uiState.isSettingsLoaded || !driveUiState.isLoaded || !benchmarkUiState.isLoaded) {
         Box(
             modifier = modifier
                 .fillMaxSize()

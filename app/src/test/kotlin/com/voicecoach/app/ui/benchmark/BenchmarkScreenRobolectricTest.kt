@@ -2,6 +2,7 @@ package com.voicecoach.app.ui.benchmark
 
 import android.Manifest
 import android.provider.Settings
+import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -22,18 +23,32 @@ import com.voicecoach.app.data.AppContainer
 import com.voicecoach.app.data.InMemoryDrivePreferenceStore
 import com.voicecoach.app.data.SharedPreferencesThemePreferenceStore
 import com.voicecoach.app.data.SharedPreferencesVocalProfilePreferenceStore
+import com.voicecoach.app.data.ThemePreferenceStore
+import com.voicecoach.app.data.VocalProfilePreferenceStore
+import com.voicecoach.app.data.VocalProfileSnapshot
 import com.voicecoach.app.mic.ClipRecordingResult
 import com.voicecoach.app.mic.MicPitchSource
 import com.voicecoach.app.mic.VoiceClipRecorder
 import com.voicecoach.core.music.NoteMath
+import com.voicecoach.core.music.VocalRange
 import com.voicecoach.core.pitch.PitchFrameResult
 import com.voicecoach.core.pitch.YinPitchDetector
+import com.voicecoach.core.state.BenchmarkCheckState
+import com.voicecoach.core.state.BenchmarkStage
+import com.voicecoach.core.state.BenchmarkSummary
 import com.voicecoach.core.synth.WarmPianoSynth
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -220,6 +235,206 @@ class BenchmarkScreenRobolectricTest {
             composeRule.onNodeWithTag("screen_drive").assertIsDisplayed()
             assertTrue(micStops >= 1)
             assertTrue(clipCancelled >= 1)
+        }
+    }
+
+    @Test
+    fun slowVocalProfileStoreHoldsAntiFlashBackdropAndPreventsBenchmarkBypassBeforeLoad() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val ioExecutor = Executors.newFixedThreadPool(2)
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val themeAndDriveResolved = CountDownLatch(2)
+        val allowProfileRead = CountDownLatch(1)
+
+        val fastThemeStore = object : ThemePreferenceStore {
+            override fun readThemeKey(): String {
+                themeAndDriveResolved.countDown()
+                return "dark"
+            }
+
+            override fun writeThemeKey(key: String) = Unit
+        }
+        val fastDriveStore = object : com.voicecoach.app.data.DrivePreferenceStore {
+            override fun readLastVoiceFeelKey(): String? {
+                themeAndDriveResolved.countDown()
+                return null
+            }
+
+            override fun writeLastVoiceFeelKey(key: String) = Unit
+        }
+        val slowCalibratedStore = object : VocalProfilePreferenceStore {
+            override val changeCounter = MutableStateFlow(0L)
+            override fun readSnapshot(): VocalProfileSnapshot {
+                assertTrue(allowProfileRead.await(5, TimeUnit.SECONDS))
+                return VocalProfileSnapshot(calibratedRange = VocalRange(lowMidi = 43, highMidi = 67))
+            }
+
+            override fun writeCalibratedRange(range: VocalRange) = Unit
+            override fun writeLatestBenchmark(summary: BenchmarkSummary, clipPath: String?) = Unit
+        }
+
+        // Programmatic start calls before isLoaded == true must be no-ops.
+        val guardVm = BenchmarkViewModel(
+            micPitchSource = object : MicPitchSource {
+                override val sampleRateHz: Int = 44_100
+                override fun pitchFrames(): Flow<PitchFrameResult> = emptyFlow()
+                override fun stop() = Unit
+            },
+            voiceClipRecorder = object : VoiceClipRecorder {
+                override suspend fun startRecording(clipId: String): Boolean = false
+                override suspend fun stopAndSave(): ClipRecordingResult = ClipRecordingResult.Cancelled
+                override suspend fun cancelAndDelete() = Unit
+            },
+            vocalProfileStore = slowCalibratedStore,
+            ioDispatcher = ioDispatcher,
+            initialHasMicPermission = true,
+        )
+        assertFalse(guardVm.uiState.value.isLoaded)
+        guardVm.startRangeCalibration()
+        guardVm.startWeeklyBenchmark()
+        assertEquals(CalibrationPhase.IDLE, guardVm.uiState.value.calibrationPhase)
+        assertEquals(BenchmarkStage.IDLE, guardVm.uiState.value.checkState.stage)
+
+        app.setContainerForTesting(
+            AppContainer(
+                themeStore = fastThemeStore,
+                ioDispatcher = ioDispatcher,
+                driveStore = fastDriveStore,
+                vocalProfileStore = slowCalibratedStore,
+            ),
+        )
+
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                assertTrue(themeAndDriveResolved.await(5, TimeUnit.SECONDS))
+                composeRule.waitForIdle()
+
+                // Anti-flash backdrop holds while slow vocalProfileStore loads G2..G4.
+                composeRule.onNodeWithTag("startup_loading_backdrop").assertIsDisplayed()
+                composeRule.onNodeWithTag("screen_benchmark").assertDoesNotExist()
+
+                allowProfileRead.countDown()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching {
+                        composeRule.onNodeWithTag("tab_benchmark").assertIsDisplayed()
+                        true
+                    }.getOrDefault(false)
+                }
+
+                composeRule.onNodeWithTag("tab_benchmark").performClick()
+                composeRule.onNodeWithTag("benchmark_range_summary")
+                    .performScrollTo()
+                    .assertTextContains("G2 – G4", substring = true)
+            }
+        } finally {
+            allowProfileRead.countDown()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun pitchRibbonCanvasAndReadoutSanitizeNanAndInfinityWithoutCrashing() {
+        val nanFrame = PitchFrameResult(
+            isVoiced = true,
+            frequencyHz = 220.0,
+            nearestMidi = 57,
+            noteName = "A3",
+            centsError = Double.NaN,
+            confidence = 0.92,
+            rmsDb = Double.POSITIVE_INFINITY,
+        )
+        val infFrame = PitchFrameResult(
+            isVoiced = true,
+            frequencyHz = 220.0,
+            nearestMidi = 57,
+            noteName = "A3",
+            centsError = Double.NEGATIVE_INFINITY,
+            confidence = 0.90,
+            rmsDb = Double.NaN,
+        )
+        val corruptedSummary = BenchmarkSummary(
+            avgPitchErrorCents = Double.NaN,
+            holdStabilityPercent = Double.NaN,
+            onsetScoopCents = Double.NaN,
+            hasOnsetScoop = false,
+            flatDriftCents = Double.NaN,
+            hasFlatDrift = false,
+            cleanTopMidi = 64,
+            strainedAtMidi = null,
+            clipPitchTrace = emptyList(),
+            timestampEpochMs = 1L,
+        )
+
+        val stateWithNan = BenchmarkUiState(
+            mode = BenchmarkMode.WEEKLY_CHECK,
+            hasMicPermission = true,
+            isLoaded = true,
+            checkState = BenchmarkCheckState(
+                stage = BenchmarkStage.STAGE_4_TIME_MACHINE_CLIP,
+                currentTargetMidi = null,
+            ),
+            latestFrame = nanFrame,
+            pitchTrace = listOf(nanFrame, infFrame),
+            latestSavedSummary = corruptedSummary,
+        )
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    com.voicecoach.app.ui.theme.VoiceCoachTheme {
+                        BenchmarkScreen(
+                            uiState = stateWithNan,
+                            onRequestMicPermission = {},
+                            onSelectMode = {},
+                            onStartRangeCalibration = {},
+                            onLockLowNote = {},
+                            onLockHighNoteAndSave = {},
+                            onStartWeeklyBenchmark = {},
+                            onAdvancePromptNote = {},
+                            onAdvanceWeeklyStage = {},
+                            onCancelActiveWork = {},
+                            onScreenStopOrLeave = {},
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("pitch_ribbon_canvas")
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeRule.onNodeWithTag("benchmark_live_readout")
+                .performScrollTo()
+                .assertTextContains("Listening for clear vocal tone...", substring = true)
+
+            // Also render BenchmarkSummaryCard with NaN summary fields -> zero IllegalArgumentException or "NaN" text.
+            scenario.onActivity { activity ->
+                activity.setContent {
+                    com.voicecoach.app.ui.theme.VoiceCoachTheme {
+                        BenchmarkScreen(
+                            uiState = stateWithNan.copy(
+                                checkState = BenchmarkCheckState(
+                                    stage = BenchmarkStage.COMPLETED,
+                                    summary = corruptedSummary,
+                                ),
+                            ),
+                            onRequestMicPermission = {},
+                            onSelectMode = {},
+                            onStartRangeCalibration = {},
+                            onLockLowNote = {},
+                            onLockHighNoteAndSave = {},
+                            onStartWeeklyBenchmark = {},
+                            onAdvancePromptNote = {},
+                            onAdvanceWeeklyStage = {},
+                            onCancelActiveWork = {},
+                            onScreenStopOrLeave = {},
+                        )
+                    }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("benchmark_summary_card")
+                .performScrollTo()
+                .assertIsDisplayed()
         }
     }
 }

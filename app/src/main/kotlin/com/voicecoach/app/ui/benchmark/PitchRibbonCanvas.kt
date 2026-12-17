@@ -129,8 +129,16 @@ fun PitchRibbonCanvas(
                 } else {
                     frame.centsError
                 }
+                if (!cents.isFinite()) {
+                    pathStarted = false
+                    continue
+                }
 
                 val normalized = (cents / MAX_DISPLAY_CENTS).coerceIn(-1.0, 1.0).toFloat()
+                if (!normalized.isFinite()) {
+                    pathStarted = false
+                    continue
+                }
                 val x = (padX + (i.toFloat() / denom.toFloat()) * usableWidth).coerceIn(0f, width)
                 val y = (centerY - normalized * (usableHeight * 0.5f)).coerceIn(padY, height - padY)
 
