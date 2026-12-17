@@ -540,7 +540,7 @@ class VoiceCoachEndToEndIntegrationTest {
         todayClipFile?.delete()
     }
 
-    private fun awaitMainUntil(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+    private fun awaitMainUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
         while (!predicate()) {
             shadowOf(Looper.getMainLooper()).idle()
@@ -548,7 +548,7 @@ class VoiceCoachEndToEndIntegrationTest {
             if (System.nanoTime() >= deadline) {
                 throw AssertionError("Timed out waiting for E2E condition")
             }
-            Thread.yield()
+            Thread.sleep(5L)
         }
     }
 

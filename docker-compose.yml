@@ -1,0 +1,37 @@
+x-android-base: &android-base
+  build: .
+  image: voicecoach-android:latest
+  working_dir: /workspace
+  user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
+  environment:
+    HOME: /home/gradle
+    GRADLE_USER_HOME: /home/gradle/.gradle
+    ANDROID_USER_HOME: /home/gradle/.android
+    VOICECOACH_KEYSTORE_FILE: ${VOICECOACH_KEYSTORE_FILE:-}
+    VOICECOACH_KEYSTORE_PASSWORD: ${VOICECOACH_KEYSTORE_PASSWORD:-}
+    VOICECOACH_KEY_ALIAS: ${VOICECOACH_KEY_ALIAS:-}
+    VOICECOACH_KEY_PASSWORD: ${VOICECOACH_KEY_PASSWORD:-}
+  volumes:
+    - .:/workspace
+    - voicecoach-gradle-cache:/home/gradle/.gradle
+    - voicecoach-android-cache:/home/gradle/.android
+
+services:
+  test:
+    <<: *android-base
+    command: ["./gradlew", ":core:test", ":app:testDebugUnitTest", "--no-daemon"]
+
+  build:
+    <<: *android-base
+    command: ["./gradlew", ":app:assembleDebug", ":app:assembleRelease", "--no-daemon"]
+
+  verify:
+    <<: *android-base
+    command:
+      - sh
+      - -c
+      - "./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --no-daemon && apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk"
+
+volumes:
+  voicecoach-gradle-cache:
+  voicecoach-android-cache:

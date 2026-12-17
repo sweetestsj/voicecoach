@@ -45,7 +45,7 @@
 ## Running Tests & Builds
 Run the full local and CI verification suite from the repo root:
 ```bash
-./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --stacktrace
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace
 ```
 
 Individual module tasks:
@@ -53,6 +53,28 @@ Individual module tasks:
 ./gradlew :core:test
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:assembleDebug
+./gradlew :app:assembleRelease
 ```
 
-CI runs `.github/workflows/ci.yml` on every `push` to `main` and every `pull_request` targeting `main` using JDK 21 (`temurin`) and `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug --stacktrace`.
+### Reproducible Docker Compose Runs (Zero Local JDK/SDK Setup)
+VoiceCoach is a 100% offline native Android app with no backend server, so `docker-compose.yml` provides ephemeral `test`, `build`, and `verify` services backed by JDK 21 + Android SDK 35:
+
+```bash
+# Validate docker-compose.yml syntax cleanly
+docker compose config -q
+
+# Run all 109 Tier 1–3 tests inside Docker
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm test
+
+# Assemble debug & minified release APKs to host app/build/outputs/apk/
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm build
+
+# Full verification: 109 tests + debug/release APKs + apksigner verify
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm verify
+```
+
+Notes:
+- `HOST_UID=$(id -u) HOST_GID=$(id -g)` is recommended on Linux hosts whose user ID differs from `1000` (defaults to `1000:1000`) so `app/build/` and `.gradle/` outputs remain owned by your host user.
+- Optional `VOICECOACH_KEYSTORE_FILE`, `VOICECOACH_KEYSTORE_PASSWORD`, `VOICECOACH_KEY_ALIAS`, and `VOICECOACH_KEY_PASSWORD` default to empty (falling back to debug signing) and can be passed at runtime alongside a read-only keystore volume mount.
+
+CI runs `.github/workflows/ci.yml` on every `push` to `main` and every `pull_request` targeting `main`, validating `docker compose config -q` and running `./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace` under JDK 21 (`temurin`).
