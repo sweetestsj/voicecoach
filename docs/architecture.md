@@ -14,11 +14,16 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
   ├── synth/
   │   └── WarmPianoSynth.kt         Deterministic anti-click, zero-clipping 16-bit PCM electric-piano & chime synthesizer
   ├── state/
-  │   ├── MonotonicGeneration.kt    Thread-safe monotonic `gen++` async race guard
-  │   ├── AppShellModels.kt         `AppTab` (Drive/Benchmark/Progress), `ThemeMode` (Dark/Light), `AppShellState`
-  │   ├── AppShellStateMachine.kt   Gen-guarded settings load, idempotent tab/theme transitions, fail-closed parsing
-  │   └── DriveSessionStateMachine.kt Gen-guarded Drive Mode lifecycle (start/pause/resume/skip/advance/complete/check-in)
-  ├── pitch/      [Phase 2a] YIN pitch detector, stability, scoop/drift, RMS dB Strain Guard
+  │   ├── MonotonicGeneration.kt       Thread-safe monotonic `gen++` async race guard
+  │   ├── AppShellModels.kt            `AppTab` (Drive/Benchmark/Progress), `ThemeMode` (Dark/Light), `AppShellState`
+  │   ├── AppShellStateMachine.kt      Gen-guarded settings load, idempotent tab/theme transitions, fail-closed parsing
+  │   ├── DriveSessionStateMachine.kt  Gen-guarded Drive Mode lifecycle (start/pause/resume/skip/advance/complete/check-in)
+  │   └── BenchmarkCheckStateMachine.kt Dual `sessionGeneration` + `stageGeneration` 4-stage Benchmark Check lifecycle
+  ├── pitch/
+  │   ├── YinPitchDetector.kt          Pure YIN detector (CMND + threshold + parabolic interpolation, `E2..C6`, fail-closed)
+  │   ├── ScaleAccuracyAnalyzer.kt     5-tone scale average/per-note cents error analyzer
+  │   ├── SustainedHoldAnalyzer.kt     5s hold `% on-pitch stability`, onset scoop & late flat drift analyzer
+  │   └── StrainGuardAnalyzer.kt       Clean Top Note RMS dB Strain Guard (`+8.0 dB` default ceiling)
   └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
 
 :app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35 / compileSdk 35)
@@ -60,10 +65,13 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - Cold launch holds a dark glare-free backdrop (`!uiState.isSettingsLoaded || !driveUiState.isLoaded`, matched by XML windowBackground `#0B0F14`) until both theme and Drive safety preferences resolve, preventing light/dark startup flash and unadapted `E4` flashes before SOVT recovery loads.
 - All parsers (`AppTab.fromRoute`, `ThemeMode.fromStorageKey`, `NoteMath.parseNoteName`, `VoiceFeel.fromStorageKey`), DSP synthesizers (`WarmPianoSynth`), and system motion readers (`isSystemReducedMotionEnabled`) fail closed without throwing uncaught exceptions.
 - When prior `VoiceFeel` is `SLIGHT_TENSION` or `TIRED`, `DailyRoutineSequencer` trims 2 semitones off the effective top note (clamped at `lowMidi + 5`) and prioritizes SOVT recovery; submitting a check-in on `DriveModeScreen` updates `DriveUiState.isSovtRecoveryMode` and `activeEffectiveTopNote` immediately for the next session.
+- `BenchmarkCheckStateMachine` enforces independent `sessionGeneration` and `stageGeneration` (`MonotonicGeneration`) tokens on `setTargetMidi`, `ingestFrame`, and `advanceStage` while clearing stage buffers on `cancel()`/`reset()`, preventing delayed mic frames from leaking across stages or cancel/restart ABA cycles.
+- `YinPitchDetector` and all pitch metric analyzers (`ScaleAccuracyAnalyzer`, `SustainedHoldAnalyzer`, `StrainGuardAnalyzer`) operate purely on Kotlin primitive arrays/collections with zero `android.*` dependencies and fail closed without throwing on silence, constant DC bias, below-noise-floor RMS, `NaN`/`Infinity` samples, empty/short buffers, or invalid sample rates (`!in 8_000..192_000`).
 - Drive Mode is strictly audio-out ONLY and never declares `RECORD_AUDIO` or opens any microphone (preserving stereo Bluetooth A2DP and avoiding mono HFP call mode).
 
 ## Status
 - **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
 - **Phase 1b (Implemented):** Pure `:core` music math (`NoteMath`, `VocalRange`, `VoiceFeel`), 4-round `DailyRoutineSequencer`, deterministic `WarmPianoSynth`, and `gen++`-guarded `DriveSessionStateMachine`.
 - **Phase 1c (Implemented):** Thin Android audio-out PCM (`AudioTrackPcmPlayer`), offline `TextToSpeech` (`AndroidCoachTtsSpeaker`), `AndroidDriveAudioFocusController`, `DriveRoutinePlaybackCoordinator`, Media3 `DriveMediaSessionService` (`mediaPlayback` FGS + steering-wheel controls), and eyes-free `DriveModeScreen` + `DriveViewModel` with `FLAG_KEEP_SCREEN_ON` toggle and Post-Drive 1-Tap Check-In persistence.
-- **Phases 2a–4:** Tracked in GitHub Issues (`#4`–`#8`).
+- **Phase 2a (Implemented):** Pure `:core` `YinPitchDetector` (`E2..C6`), `ScaleAccuracyAnalyzer`, `SustainedHoldAnalyzer` (stability %, onset scoop, flat drift), `StrainGuardAnalyzer` (RMS dB Clean Top Note guard), and dual-gen-guarded `BenchmarkCheckStateMachine`.
+- **Phases 2b–4:** Tracked in GitHub Issues (`#5`–`#8`).
