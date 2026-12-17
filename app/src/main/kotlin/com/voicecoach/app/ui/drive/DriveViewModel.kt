@@ -92,8 +92,10 @@ class DriveViewModel(
     private val transitionLock = Any()
     private val loadGeneration = MonotonicGeneration(0L)
     private val writeGeneration = MonotonicGeneration(0L)
+    private val keepScreenOnGen = MonotonicGeneration(0L)
 
     private var latestPendingFeelWrite: PendingFeelWrite? = null
+    private var pendingKeepScreenOn: Boolean? = null
 
     private val _uiState = MutableStateFlow(DriveUiState(sessionState = coordinator.state.value))
     val uiState: StateFlow<DriveUiState> = _uiState.asStateFlow()
@@ -209,14 +211,21 @@ class DriveViewModel(
     }
 
     fun toggleKeepScreenOn() {
-        var nextKeepOn = false
-        _uiState.update { current ->
-            nextKeepOn = !current.keepScreenOn
-            current.copy(keepScreenOn = nextKeepOn)
+        val (nextKeepOn, token) = synchronized(transitionLock) {
+            val updated = !_uiState.value.keepScreenOn
+            val t = keepScreenOnGen.next()
+            pendingKeepScreenOn = updated
+            _uiState.update { it.copy(keepScreenOn = updated) }
+            updated to t
         }
-        if (repository != null) {
+        repository?.let { repo ->
             viewModelScope.launch {
-                runCatching { repository.setKeepScreenOn(nextKeepOn) }
+                runCatching { repo.setKeepScreenOn(nextKeepOn) }
+                synchronized(transitionLock) {
+                    if (keepScreenOnGen.isCurrent(token)) {
+                        pendingKeepScreenOn = null
+                    }
+                }
             }
         }
     }
@@ -303,7 +312,7 @@ class DriveViewModel(
                 effectiveRange = effectiveRange,
                 level = effectiveDecision.recommendedLevel,
                 spokenIntroText = intro,
-                keepScreenOn = if (current.isLoaded) current.keepScreenOn else repoSnap.profile.keepScreenOn,
+                keepScreenOn = pendingKeepScreenOn ?: repoSnap.profile.keepScreenOn,
                 isLoaded = true,
             )
         }

@@ -8,23 +8,44 @@ import com.voicecoach.app.audio.MediaPlayerEngine
 import com.voicecoach.app.audio.MediaPlayerVoiceTimeMachinePlayer
 import com.voicecoach.app.audio.PcmAudioPlayer
 import com.voicecoach.app.data.InMemoryDrivePreferenceStore
+import com.voicecoach.app.data.InMemoryThemePreferenceStore
+import com.voicecoach.app.data.InMemoryVocalProfilePreferenceStore
 import com.voicecoach.app.data.db.InMemoryVoiceCoachRepository
 import com.voicecoach.app.data.db.VocalProfileState
 import com.voicecoach.app.data.db.VoiceCoachSnapshot
+import com.voicecoach.app.mic.ClipRecordingResult
+import com.voicecoach.app.mic.MicPitchSource
+import com.voicecoach.app.mic.VoiceClipRecorder
+import com.voicecoach.app.ui.AppShellViewModel
+import com.voicecoach.app.ui.benchmark.BenchmarkViewModel
 import com.voicecoach.app.ui.drive.DriveViewModel
 import com.voicecoach.core.music.DailyRoutineSequencer
 import com.voicecoach.core.music.VocalRange
 import com.voicecoach.core.music.VoiceFeel
+import com.voicecoach.core.pitch.PitchFrameResult
 import com.voicecoach.core.progress.BenchmarkHistoryRecord
 import com.voicecoach.core.progress.ComparisonWindow
 import com.voicecoach.core.progress.DailySessionRecord
 import com.voicecoach.core.progress.ProgressComparisonEngine
+import com.voicecoach.core.progress.VoiceCoachBackupCodec
+import com.voicecoach.core.progress.VoiceCoachBackupV2
 import com.voicecoach.core.state.ThemeMode
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,6 +57,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -340,5 +362,246 @@ class ProgressViewModelTest {
         assertTrue(driveVm.uiState.value.isSovtRecoveryMode)
 
         coordinator.release()
+    }
+
+    @Test
+    fun backupRestoreSyncsKeepScreenOnToDriveAndResetsClearedRangeAndBenchmarksInBenchmarkViewModel() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            Dispatchers.setMain(dispatcher)
+
+            val themeStore = InMemoryThemePreferenceStore("dark")
+            val driveStore = InMemoryDrivePreferenceStore("tired")
+            val profileStore = InMemoryVocalProfilePreferenceStore(initialRange = VocalRange(43, 67))
+            val repo = InMemoryVoiceCoachRepository(
+                themeStore = themeStore,
+                driveStore = driveStore,
+                vocalProfileStore = profileStore,
+                ioDispatcher = dispatcher,
+                clockEpochMs = { nowMs },
+                initialSnapshot = VoiceCoachSnapshot(
+                    profile = VocalProfileState(
+                        calibratedRange = VocalRange(43, 67), // G2..G4
+                        currentLevel = 3,
+                        pitchToleranceCents = 20.0,
+                        lastVoiceFeel = VoiceFeel.TIRED,
+                        keepScreenOn = false,
+                        themeMode = ThemeMode.DARK,
+                        isLoaded = true,
+                    ),
+                    benchmarks = listOf(
+                        BenchmarkHistoryRecord(
+                            id = "old_bench",
+                            timestampEpochMs = nowMs - dayMs,
+                            avgPitchErrorCents = 19.0,
+                            holdStabilityPercent = 87.0,
+                            onsetScoopCents = 6.0,
+                            hasOnsetScoop = false,
+                            flatDriftCents = 2.0,
+                            hasFlatDrift = false,
+                            cleanLowMidi = 43,
+                            cleanTopMidi = 67,
+                            strainedAtMidi = null,
+                            clipRelativePath = "voice_clips/old.m4a",
+                        ),
+                    ),
+                ),
+            )
+            val coordinator = DriveRoutinePlaybackCoordinator(
+                pcmPlayer = object : PcmAudioPlayer {
+                    override val sampleRateHz: Int = 8_000
+                    override fun setVolume(volume: Float) = Unit
+                    override suspend fun playPcm(samples: ShortArray, sampleRateHz: Int) = Unit
+                    override fun stopImmediately() = Unit
+                    override fun release() = Unit
+                },
+                ttsSpeaker = object : CoachTtsSpeaker {
+                    override fun setVolume(volume: Float) = Unit
+                    override suspend fun speak(text: String, fallbackDurationMs: Long) = Unit
+                    override fun stopImmediately() = Unit
+                    override fun release() = Unit
+                },
+                focusControllerFactory = {
+                    object : DriveAudioFocusController {
+                        override fun requestFocus(): Boolean = true
+                        override fun abandonFocus() = Unit
+                        override fun onAudioFocusChange(focusChange: Int) = Unit
+                    }
+                },
+                scope = TestScope(dispatcher),
+                synthDispatcher = dispatcher,
+                sampleRateHz = 8_000,
+            )
+
+            val shellVm = AppShellViewModel(themeStore, dispatcher, repository = repo)
+            val driveVm = DriveViewModel(
+                coordinator = coordinator,
+                driveStore = driveStore,
+                ioDispatcher = dispatcher,
+                vocalProfileStore = profileStore,
+                repository = repo,
+                clockEpochMs = { nowMs },
+            )
+            val benchVm = BenchmarkViewModel(
+                micPitchSource = object : MicPitchSource {
+                    override val sampleRateHz: Int = 44_100
+                    override fun pitchFrames(): Flow<PitchFrameResult> = emptyFlow()
+                    override fun stop() = Unit
+                },
+                voiceClipRecorder = object : VoiceClipRecorder {
+                    override suspend fun startRecording(clipId: String): Boolean = false
+                    override suspend fun stopAndSave(): ClipRecordingResult = ClipRecordingResult.Cancelled
+                    override suspend fun cancelAndDelete() = Unit
+                },
+                vocalProfileStore = profileStore,
+                ioDispatcher = dispatcher,
+                repository = repo,
+            )
+            val tempDir = createTempDirectory("vc_restore_test").toFile()
+            val player = MediaPlayerVoiceTimeMachinePlayer(
+                filesDir = tempDir,
+                ioDispatcher = dispatcher,
+                engineFactory = {
+                    object : MediaPlayerEngine {
+                        override fun setDataSourceAndPrepare(path: String) = Unit
+                        override fun start() = Unit
+                        override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                        override fun setOnErrorListener(listener: () -> Unit) = Unit
+                        override fun stopAndRelease() = Unit
+                    }
+                },
+            )
+            val progressVm = ProgressViewModel(repo, player, clockEpochMs = { nowMs })
+            advanceUntilIdle()
+
+            assertFalse(driveVm.uiState.value.keepScreenOn)
+            assertEquals(67, benchVm.uiState.value.calibratedRange.highMidi)
+            assertTrue(benchVm.uiState.value.hasCalibratedRange)
+            assertNotNull(benchVm.uiState.value.latestSavedSummary)
+            assertEquals("voice_clips/old.m4a", benchVm.uiState.value.savedClipPath)
+
+            // Restore backup with light theme, keepScreenOn = true, null calibrated range, empty benchmarks.
+            val restoredBackupJson = VoiceCoachBackupCodec.encode(
+                VoiceCoachBackupV2(
+                    exportedAtEpochMs = nowMs,
+                    themeModeKey = "light",
+                    keepScreenOn = true,
+                    calibratedLowMidi = null,
+                    calibratedHighMidi = null,
+                    currentLevel = 1,
+                    pitchToleranceCents = 35.0,
+                    dailySessions = emptyList(),
+                    benchmarks = emptyList(),
+                ),
+            )
+            progressVm.importBackup { restoredBackupJson }
+            advanceUntilIdle()
+
+            assertEquals(ThemeMode.LIGHT, shellVm.uiState.value.themeMode)
+            assertTrue("DriveViewModel must sync keepScreenOn = true from restored backup", driveVm.uiState.value.keepScreenOn)
+            assertEquals(VocalRange.DEFAULT, benchVm.uiState.value.calibratedRange)
+            assertFalse("BenchmarkViewModel must reset hasCalibratedRange when backup has null range", benchVm.uiState.value.hasCalibratedRange)
+            assertNull("BenchmarkViewModel must clear latestSavedSummary on empty benchmarks restore", benchVm.uiState.value.latestSavedSummary)
+            assertNull("BenchmarkViewModel must clear savedClipPath on empty benchmarks restore", benchVm.uiState.value.savedClipPath)
+
+            coordinator.release()
+            player.release()
+            tempDir.deleteRecursively()
+        }
+
+    @Test
+    fun stopImmediateNonBlockingGenerationGuardNeverKillsSubsequentPlayClip() {
+        val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()
+        val ioTracker = TrackingCoroutineDispatcher(ioDelegate)
+        val tempDir = createTempDirectory("vc_stop_race").toFile()
+        try {
+            val clipsDir = File(tempDir, "voice_clips").apply { mkdirs() }
+            File(clipsDir, "clip_1.m4a").writeBytes(byteArrayOf(1, 2, 3))
+            File(clipsDir, "clip_2.m4a").writeBytes(byteArrayOf(4, 5, 6))
+
+            val engineCounter = AtomicInteger(0)
+            val engine2StopCalls = AtomicInteger(0)
+            val play2Started = CountDownLatch(1)
+
+            val player = MediaPlayerVoiceTimeMachinePlayer(
+                filesDir = tempDir,
+                ioDispatcher = ioTracker,
+                engineFactory = {
+                    val idx = engineCounter.incrementAndGet()
+                    object : MediaPlayerEngine {
+                        override fun setDataSourceAndPrepare(path: String) = Unit
+                        override fun start() {
+                            if (idx == 2) {
+                                play2Started.countDown()
+                            }
+                        }
+
+                        override fun setOnCompletionListener(listener: () -> Unit) = Unit
+                        override fun setOnErrorListener(listener: () -> Unit) = Unit
+                        override fun stopAndRelease() {
+                            if (idx == 2) {
+                                engine2StopCalls.incrementAndGet()
+                            }
+                        }
+                    }
+                },
+            )
+
+            runBlocking {
+                assertTrue(player.playClip(ClipPlaybackSlot.BASELINE, "voice_clips/clip_1.m4a"))
+                // Rapidly fire stopImmediateNonBlocking() immediately followed by playClip(CURRENT)
+                player.stopImmediateNonBlocking()
+                assertTrue(player.playClip(ClipPlaybackSlot.CURRENT, "voice_clips/clip_2.m4a"))
+                assertTrue(play2Started.await(5, TimeUnit.SECONDS))
+                ioTracker.awaitIdle()
+            }
+
+            assertEquals("Stale stopImmediateNonBlocking must never stop newer engine 2", 0, engine2StopCalls.get())
+            assertTrue(player.state.value.isPlaying)
+            assertEquals(ClipPlaybackSlot.CURRENT, player.state.value.activeSlot)
+            player.release()
+            ioTracker.awaitIdle()
+        } finally {
+            ioDelegate.close()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    private class TrackingCoroutineDispatcher(
+        private val delegate: CoroutineDispatcher,
+    ) : CoroutineDispatcher() {
+        private val activeTasks = AtomicInteger(0)
+        private val lock = Object()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            activeTasks.incrementAndGet()
+            delegate.dispatch(
+                context,
+                Runnable {
+                    try {
+                        block.run()
+                    } finally {
+                        synchronized(lock) {
+                            if (activeTasks.decrementAndGet() == 0) {
+                                lock.notifyAll()
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        fun awaitIdle(timeoutMs: Long = 5_000L) {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+            synchronized(lock) {
+                while (activeTasks.get() > 0) {
+                    val remainingNs = deadline - System.nanoTime()
+                    if (remainingNs <= 0L) {
+                        throw AssertionError("Timed out waiting for dispatcher to become idle")
+                    }
+                    lock.wait((remainingNs / 1_000_000L).coerceAtLeast(1L))
+                }
+            }
+        }
     }
 }

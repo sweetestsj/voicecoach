@@ -52,9 +52,10 @@ class AppShellViewModel(
         reloadPersistedTheme()
         if (repository != null) {
             viewModelScope.launch {
-                repository.state
+                repository.restoreCounter
                     .drop(1)
-                    .collect { snap ->
+                    .collect {
+                        val snap = repository.state.value
                         if (!snap.profile.isLoaded) return@collect
                         val hasPending = synchronized(transitionLock) { latestPendingWrite != null }
                         if (!hasPending) {

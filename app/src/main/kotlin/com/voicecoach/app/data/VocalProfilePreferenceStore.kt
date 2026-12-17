@@ -29,6 +29,7 @@ interface VocalProfilePreferenceStore {
     fun readSnapshot(): VocalProfileSnapshot
     fun writeCalibratedRange(range: VocalRange)
     fun writeLatestBenchmark(summary: BenchmarkSummary, clipPath: String?)
+    fun clear() = Unit
 }
 
 /**
@@ -111,6 +112,19 @@ class SharedPreferencesVocalProfilePreferenceStore(
         _changeCounter.update { it + 1L }
     }
 
+    override fun clear() {
+        runCatching {
+            prefs.edit()
+                .remove(KEY_LOW_MIDI)
+                .remove(KEY_HIGH_MIDI)
+                .remove(KEY_PASSAGGIO_MIDI)
+                .remove(KEY_LATEST_SUMMARY_JSON)
+                .remove(KEY_LATEST_CLIP_PATH)
+                .apply()
+        }
+        _changeCounter.update { it + 1L }
+    }
+
     companion object {
         const val PREFS_NAME: String = "voicecoach_vocal_profile_prefs"
         const val KEY_LOW_MIDI: String = "calibrated_low_midi"
@@ -153,6 +167,13 @@ class InMemoryVocalProfilePreferenceStore(
                 latestClipPath = clipPath?.takeIf { it.isNotBlank() },
             )
         }
-        _changeCounter.value += 1L
+        _changeCounter.update { it + 1L }
+    }
+
+    override fun clear() {
+        synchronized(lock) {
+            snapshot = VocalProfileSnapshot()
+        }
+        _changeCounter.update { it + 1L }
     }
 }

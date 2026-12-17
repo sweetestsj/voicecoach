@@ -55,6 +55,7 @@ data class VoiceCoachSnapshot(
 
 interface VoiceCoachRepository {
     val state: StateFlow<VoiceCoachSnapshot>
+    val restoreCounter: StateFlow<Long>
     suspend fun ensureLoaded(): VoiceCoachSnapshot
     suspend fun setThemeMode(mode: ThemeMode)
     suspend fun setKeepScreenOn(enabled: Boolean)
@@ -106,6 +107,8 @@ class RoomVoiceCoachRepository(
     private var initialized = false
     private val _state = MutableStateFlow(VoiceCoachSnapshot())
     override val state: StateFlow<VoiceCoachSnapshot> = _state.asStateFlow()
+    private val _restoreCounter = MutableStateFlow(0L)
+    override val restoreCounter: StateFlow<Long> = _restoreCounter.asStateFlow()
 
     init {
         repoScope.launch {
@@ -209,24 +212,7 @@ class RoomVoiceCoachRepository(
                     benchmarks = allBenchmarks,
                 )
 
-                val newCalibratedLow = if (profile.calibratedLowMidi != null && profile.calibratedHighMidi != null) {
-                    decision.recommendedBaseRange.lowMidi
-                } else if (decision.topNoteNudgeSemitones > 0) {
-                    decision.recommendedBaseRange.lowMidi
-                } else {
-                    null
-                }
-                val newCalibratedHigh = if (profile.calibratedLowMidi != null && profile.calibratedHighMidi != null) {
-                    decision.recommendedBaseRange.highMidi
-                } else if (decision.topNoteNudgeSemitones > 0) {
-                    decision.recommendedBaseRange.highMidi
-                } else {
-                    null
-                }
-
                 val updatedProfile = profile.copy(
-                    calibratedLowMidi = newCalibratedLow,
-                    calibratedHighMidi = newCalibratedHigh,
                     currentLevel = decision.recommendedLevel,
                     pitchToleranceCents = decision.pitchToleranceCents,
                     lastVoiceFeelKey = voiceFeel?.storageKey ?: profile.lastVoiceFeelKey,
@@ -236,13 +222,6 @@ class RoomVoiceCoachRepository(
 
                 if (voiceFeel != null) {
                     runCatching { driveStore.writeLastVoiceFeelKey(voiceFeel.storageKey) }
-                }
-                if (newCalibratedLow != null && newCalibratedHigh != null && decision.topNoteNudgeSemitones > 0) {
-                    runCatching {
-                        vocalProfileStore.writeCalibratedRange(
-                            VocalRange.sanitized(newCalibratedLow, newCalibratedHigh),
-                        )
-                    }
                 }
                 readAndPublishSnapshotLocked()
             }
@@ -413,16 +392,43 @@ class RoomVoiceCoachRepository(
 
                 dao.replaceAllFromBackup(profileEntity, sessionEntities, benchmarkEntities)
 
-                // Sync legacy SharedPreferences bridges cleanly.
+                // Sync or clear legacy SharedPreferences bridges cleanly.
                 runCatching { themeStore.writeThemeKey(profileEntity.themeModeKey) }
                 if (latestFeel != null) {
                     runCatching { driveStore.writeLastVoiceFeelKey(latestFeel.storageKey) }
+                } else {
+                    runCatching { driveStore.clear() }
                 }
-                if (safeRange != null) {
-                    runCatching { vocalProfileStore.writeCalibratedRange(safeRange) }
+                if (safeRange == null && backup.benchmarks.isEmpty()) {
+                    runCatching { vocalProfileStore.clear() }
+                } else {
+                    if (safeRange != null) {
+                        runCatching { vocalProfileStore.writeCalibratedRange(safeRange) }
+                    }
+                    val latestBench = backup.benchmarks.maxByOrNull { it.timestampEpochMs }
+                    if (latestBench != null) {
+                        runCatching {
+                            vocalProfileStore.writeLatestBenchmark(
+                                BenchmarkSummary(
+                                    avgPitchErrorCents = latestBench.avgPitchErrorCents,
+                                    holdStabilityPercent = latestBench.holdStabilityPercent,
+                                    onsetScoopCents = latestBench.onsetScoopCents,
+                                    hasOnsetScoop = latestBench.hasOnsetScoop,
+                                    flatDriftCents = latestBench.flatDriftCents,
+                                    hasFlatDrift = latestBench.hasFlatDrift,
+                                    cleanTopMidi = latestBench.cleanTopMidi,
+                                    strainedAtMidi = latestBench.strainedAtMidi,
+                                    clipPitchTrace = latestBench.clipPitchTrace,
+                                    timestampEpochMs = latestBench.timestampEpochMs,
+                                ),
+                                latestBench.clipRelativePath,
+                            )
+                        }
+                    }
                 }
 
                 readAndPublishSnapshotLocked()
+                _restoreCounter.value += 1L
             }
         }
         return decoded
@@ -603,6 +609,8 @@ class InMemoryVoiceCoachRepository(
 
     private val _state = MutableStateFlow(initialSnapshot ?: VoiceCoachSnapshot())
     override val state: StateFlow<VoiceCoachSnapshot> = _state.asStateFlow()
+    private val _restoreCounter = MutableStateFlow(0L)
+    override val restoreCounter: StateFlow<Long> = _restoreCounter.asStateFlow()
 
     override suspend fun ensureLoaded(): VoiceCoachSnapshot = withContext(ioDispatcher) {
         mutex.withLock {
@@ -672,14 +680,8 @@ class InMemoryVoiceCoachRepository(
                     sessions = updatedSessions,
                     benchmarks = snap.benchmarks,
                 )
-                val updatedCalibrated = if (snap.profile.calibratedRange != null || decision.topNoteNudgeSemitones > 0) {
-                    decision.recommendedBaseRange
-                } else {
-                    null
-                }
                 _state.value = snap.copy(
                     profile = snap.profile.copy(
-                        calibratedRange = updatedCalibrated,
                         currentLevel = decision.recommendedLevel,
                         pitchToleranceCents = decision.pitchToleranceCents,
                         lastVoiceFeel = voiceFeel ?: snap.profile.lastVoiceFeel,
@@ -807,10 +809,15 @@ class InMemoryVoiceCoachRepository(
                 runCatching { themeStore.writeThemeKey(profile.themeMode.storageKey) }
                 if (latestFeel != null) {
                     runCatching { driveStore.writeLastVoiceFeelKey(latestFeel.storageKey) }
+                } else {
+                    runCatching { driveStore.clear() }
                 }
-                if (safeRange != null) {
+                if (safeRange == null && b.benchmarks.isEmpty()) {
+                    runCatching { vocalProfileStore.clear() }
+                } else if (safeRange != null) {
                     runCatching { vocalProfileStore.writeCalibratedRange(safeRange) }
                 }
+                _restoreCounter.value += 1L
             }
         }
         return decoded

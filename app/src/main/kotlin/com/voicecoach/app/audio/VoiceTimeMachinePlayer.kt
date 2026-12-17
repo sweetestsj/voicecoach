@@ -220,11 +220,13 @@ class MediaPlayerVoiceTimeMachinePlayer internal constructor(
     }
 
     override fun stopImmediateNonBlocking() {
-        playGen.next()
+        val stopToken = playGen.next()
         _state.value = ClipPlaybackState()
         callbackScope.launch {
             playerMutex.withLock {
-                stopAndReleaseActiveLocked()
+                if (playGen.isCurrent(stopToken)) {
+                    stopAndReleaseActiveLocked()
+                }
             }
         }
     }

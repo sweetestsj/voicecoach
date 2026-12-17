@@ -10,6 +10,7 @@ import android.content.SharedPreferences
 interface DrivePreferenceStore {
     fun readLastVoiceFeelKey(): String?
     fun writeLastVoiceFeelKey(key: String)
+    fun clear() = Unit
 }
 
 /**
@@ -35,6 +36,12 @@ class SharedPreferencesDrivePreferenceStore(
         }
     }
 
+    override fun clear() {
+        runCatching {
+            prefs.edit().remove(KEY_LAST_VOICE_FEEL).apply()
+        }
+    }
+
     companion object {
         const val PREFS_NAME: String = "voicecoach_drive_prefs"
         const val KEY_LAST_VOICE_FEEL: String = "last_voice_feel"
@@ -48,5 +55,9 @@ class InMemoryDrivePreferenceStore(
 
     override fun writeLastVoiceFeelKey(key: String) {
         lastFeelKey = key
+    }
+
+    override fun clear() {
+        lastFeelKey = null
     }
 }

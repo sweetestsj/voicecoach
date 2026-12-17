@@ -141,9 +141,10 @@ class BenchmarkViewModel(
         }
         if (repository != null) {
             viewModelScope.launch {
-                repository.state
+                repository.restoreCounter
                     .drop(1)
-                    .collect { repoSnap ->
+                    .collect {
+                        val repoSnap = repository.state.value
                         if (!repoSnap.profile.isLoaded) return@collect
                         val hasPending = synchronized(transitionLock) {
                             latestPendingRangeWrite != null || latestPendingBenchmarkWrite != null
@@ -164,12 +165,13 @@ class BenchmarkViewModel(
                                     timestampEpochMs = b.timestampEpochMs,
                                 )
                             }
+                            val restoredRange = repoSnap.profile.calibratedRange
                             _uiState.update { current ->
                                 current.copy(
-                                    calibratedRange = repoSnap.profile.calibratedRange ?: current.calibratedRange,
-                                    hasCalibratedRange = repoSnap.profile.calibratedRange != null || current.hasCalibratedRange,
-                                    latestSavedSummary = latestSummary ?: current.latestSavedSummary,
-                                    savedClipPath = latestBench?.clipRelativePath ?: current.savedClipPath,
+                                    calibratedRange = restoredRange ?: VocalRange.DEFAULT,
+                                    hasCalibratedRange = restoredRange != null,
+                                    latestSavedSummary = latestSummary,
+                                    savedClipPath = latestBench?.clipRelativePath,
                                 )
                             }
                         }
