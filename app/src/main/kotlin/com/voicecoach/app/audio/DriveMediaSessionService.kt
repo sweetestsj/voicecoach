@@ -25,6 +25,7 @@ import com.voicecoach.app.MainActivity
 import com.voicecoach.app.R
 import com.voicecoach.app.VoiceCoachApplication
 import com.voicecoach.core.music.DailyRoutineSequencer
+import com.voicecoach.core.music.VocalRange
 import com.voicecoach.core.music.VoiceFeel
 import com.voicecoach.core.state.DriveSessionStatus
 import kotlinx.coroutines.CoroutineScope
@@ -237,7 +238,12 @@ class DriveMediaSessionService : MediaSessionService() {
             startDefaultRoutine = {
                 val priorFeel = coordinator.state.value.selectedVoiceFeel
                     ?: VoiceFeel.fromStorageKey(container.driveStore.readLastVoiceFeelKey())
-                val plan = DailyRoutineSequencer.buildRoutine(priorVoiceFeel = priorFeel)
+                val baseRange = container.vocalProfileStore.readSnapshot().calibratedRange
+                    ?: VocalRange.DEFAULT
+                val plan = DailyRoutineSequencer.buildRoutine(
+                    range = baseRange,
+                    priorVoiceFeel = priorFeel,
+                )
                 coordinator.startRoutine(plan)
             },
         )

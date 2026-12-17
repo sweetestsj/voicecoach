@@ -86,7 +86,7 @@ class VoiceCoachShellRobolectricTest {
         app.setContainerForTesting(AppContainer(store, UnconfinedTestDispatcher()))
 
         ActivityScenario.launch(MainActivity::class.java).use {
-            composeRule.onNodeWithTag("tab_benchmark").performClick()
+            composeRule.onNodeWithTag("tab_progress").performClick()
             composeRule.onNodeWithText("Dark · Reduced Motion")
                 .performScrollTo()
                 .assertIsDisplayed()

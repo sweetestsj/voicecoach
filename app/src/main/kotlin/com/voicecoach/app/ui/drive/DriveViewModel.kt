@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.voicecoach.app.audio.DriveRoutinePlaybackCoordinator
 import com.voicecoach.app.data.AppContainer
 import com.voicecoach.app.data.DrivePreferenceStore
+import com.voicecoach.app.data.InMemoryVocalProfilePreferenceStore
+import com.voicecoach.app.data.VocalProfilePreferenceStore
+import com.voicecoach.app.data.VocalProfileSnapshot
 import com.voicecoach.core.music.DailyRoutineSequencer
 import com.voicecoach.core.music.NoteMath
 import com.voicecoach.core.music.VocalRange
@@ -18,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,6 +67,7 @@ class DriveViewModel(
     private val driveStore: DrivePreferenceStore,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val onStartMediaService: () -> Unit = {},
+    private val vocalProfileStore: VocalProfilePreferenceStore = InMemoryVocalProfilePreferenceStore(),
 ) : ViewModel() {
 
     private data class PendingFeelWrite(
@@ -88,6 +93,13 @@ class DriveViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            vocalProfileStore.changeCounter
+                .drop(1)
+                .collect {
+                    reloadDrivePreferences()
+                }
+        }
         reloadDrivePreferences()
     }
 
@@ -96,19 +108,24 @@ class DriveViewModel(
             loadGeneration.next()
         }
         viewModelScope.launch {
-            val rawFeel = withContext(ioDispatcher) {
+            val (rawFeel, profileSnapshot) = withContext(ioDispatcher) {
                 storageMutex.withLock {
                     flushLatestPendingFeelUnderLock()
-                    runCatching { driveStore.readLastVoiceFeelKey() }.getOrNull()
+                    val feel = runCatching { driveStore.readLastVoiceFeelKey() }.getOrNull()
+                    val profile = runCatching { vocalProfileStore.readSnapshot() }
+                        .getOrDefault(VocalProfileSnapshot())
+                    feel to profile
                 }
             }
             val parsedFeel = VoiceFeel.fromStorageKey(rawFeel)
+            val resolvedBaseRange = profileSnapshot.calibratedRange ?: VocalRange.DEFAULT
             synchronized(transitionLock) {
                 if (loadGeneration.isCurrent(token)) {
                     _uiState.update { current ->
                         current.copy(
                             lastVoiceFeel = parsedFeel,
-                            effectiveRange = current.baseRange.adaptedFor(parsedFeel),
+                            baseRange = resolvedBaseRange,
+                            effectiveRange = resolvedBaseRange.adaptedFor(parsedFeel),
                             isLoaded = true,
                         )
                     }
@@ -226,6 +243,7 @@ class DriveViewModel(
                     driveStore = container.driveStore,
                     ioDispatcher = container.ioDispatcher,
                     onStartMediaService = onStartMediaService,
+                    vocalProfileStore = container.vocalProfileStore,
                 ) as T
             }
         }

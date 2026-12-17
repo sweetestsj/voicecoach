@@ -42,6 +42,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.voicecoach.app.ui.benchmark.BenchmarkMode
+import com.voicecoach.app.ui.benchmark.BenchmarkScreen
+import com.voicecoach.app.ui.benchmark.BenchmarkUiState
 import com.voicecoach.app.ui.drive.DriveModeScreen
 import com.voicecoach.app.ui.drive.DriveUiState
 import com.voicecoach.app.ui.theme.DarkBackground
@@ -68,6 +71,17 @@ fun VoiceCoachApp(
     onDriveEndSession: () -> Unit = {},
     onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit = {},
     onDriveToggleKeepScreenOn: () -> Unit = {},
+    benchmarkUiState: BenchmarkUiState = BenchmarkUiState(),
+    onBenchmarkRequestMicPermission: () -> Unit = {},
+    onBenchmarkSelectMode: (BenchmarkMode) -> Unit = {},
+    onBenchmarkStartCalibration: () -> Unit = {},
+    onBenchmarkLockLowNote: () -> Unit = {},
+    onBenchmarkLockHighNoteAndSave: () -> Unit = {},
+    onBenchmarkStartWeekly: () -> Unit = {},
+    onBenchmarkAdvancePromptNote: () -> Unit = {},
+    onBenchmarkAdvanceStage: () -> Unit = {},
+    onBenchmarkCancelActiveWork: () -> Unit = {},
+    onBenchmarkScreenStopOrLeave: () -> Unit = {},
 ) {
     if (!uiState.isSettingsLoaded || !driveUiState.isLoaded) {
         Box(
@@ -172,6 +186,17 @@ fun VoiceCoachApp(
                         onDriveEndSession = onDriveEndSession,
                         onDriveSubmitVoiceFeel = onDriveSubmitVoiceFeel,
                         onDriveToggleKeepScreenOn = onDriveToggleKeepScreenOn,
+                        benchmarkUiState = benchmarkUiState,
+                        onBenchmarkRequestMicPermission = onBenchmarkRequestMicPermission,
+                        onBenchmarkSelectMode = onBenchmarkSelectMode,
+                        onBenchmarkStartCalibration = onBenchmarkStartCalibration,
+                        onBenchmarkLockLowNote = onBenchmarkLockLowNote,
+                        onBenchmarkLockHighNoteAndSave = onBenchmarkLockHighNoteAndSave,
+                        onBenchmarkStartWeekly = onBenchmarkStartWeekly,
+                        onBenchmarkAdvancePromptNote = onBenchmarkAdvancePromptNote,
+                        onBenchmarkAdvanceStage = onBenchmarkAdvanceStage,
+                        onBenchmarkCancelActiveWork = onBenchmarkCancelActiveWork,
+                        onBenchmarkScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
                     )
                 } else {
                     Crossfade(
@@ -191,6 +216,17 @@ fun VoiceCoachApp(
                             onDriveEndSession = onDriveEndSession,
                             onDriveSubmitVoiceFeel = onDriveSubmitVoiceFeel,
                             onDriveToggleKeepScreenOn = onDriveToggleKeepScreenOn,
+                            benchmarkUiState = benchmarkUiState,
+                            onBenchmarkRequestMicPermission = onBenchmarkRequestMicPermission,
+                            onBenchmarkSelectMode = onBenchmarkSelectMode,
+                            onBenchmarkStartCalibration = onBenchmarkStartCalibration,
+                            onBenchmarkLockLowNote = onBenchmarkLockLowNote,
+                            onBenchmarkLockHighNoteAndSave = onBenchmarkLockHighNoteAndSave,
+                            onBenchmarkStartWeekly = onBenchmarkStartWeekly,
+                            onBenchmarkAdvancePromptNote = onBenchmarkAdvancePromptNote,
+                            onBenchmarkAdvanceStage = onBenchmarkAdvanceStage,
+                            onBenchmarkCancelActiveWork = onBenchmarkCancelActiveWork,
+                            onBenchmarkScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
                         )
                     }
                 }
@@ -212,6 +248,17 @@ private fun TabContent(
     onDriveEndSession: () -> Unit,
     onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit,
     onDriveToggleKeepScreenOn: () -> Unit,
+    benchmarkUiState: BenchmarkUiState,
+    onBenchmarkRequestMicPermission: () -> Unit,
+    onBenchmarkSelectMode: (BenchmarkMode) -> Unit,
+    onBenchmarkStartCalibration: () -> Unit,
+    onBenchmarkLockLowNote: () -> Unit,
+    onBenchmarkLockHighNoteAndSave: () -> Unit,
+    onBenchmarkStartWeekly: () -> Unit,
+    onBenchmarkAdvancePromptNote: () -> Unit,
+    onBenchmarkAdvanceStage: () -> Unit,
+    onBenchmarkCancelActiveWork: () -> Unit,
+    onBenchmarkScreenStopOrLeave: () -> Unit,
 ) {
     when (tab) {
         AppTab.DRIVE -> DriveModeScreen(
@@ -225,19 +272,18 @@ private fun TabContent(
             onToggleKeepScreenOn = onDriveToggleKeepScreenOn,
         )
 
-        AppTab.BENCHMARK -> PlaceholderScreen(
-            testTag = "screen_benchmark",
-            eyebrow = "PARKED / HOME · PHASE 2b",
-            title = "Weekly Benchmark",
-            subtitle = "2-minute repeatable vocal check and range calibration with live Pitch Ribbon.",
-            highlights = listOf(
-                "Initial vocal range calibration and automatic passaggio estimation.",
-                "YIN pitch accuracy, hold stability, onset scoop/drift, and RMS dB Strain Guard.",
-                "Offline .m4a Voice Time Machine capture for honest A/B progress checks.",
-            ),
-            badge = "Mic Enabled When Parked",
-            themeMode = themeMode,
-            reducedMotion = reducedMotion,
+        AppTab.BENCHMARK -> BenchmarkScreen(
+            uiState = benchmarkUiState,
+            onRequestMicPermission = onBenchmarkRequestMicPermission,
+            onSelectMode = onBenchmarkSelectMode,
+            onStartRangeCalibration = onBenchmarkStartCalibration,
+            onLockLowNote = onBenchmarkLockLowNote,
+            onLockHighNoteAndSave = onBenchmarkLockHighNoteAndSave,
+            onStartWeeklyBenchmark = onBenchmarkStartWeekly,
+            onAdvancePromptNote = onBenchmarkAdvancePromptNote,
+            onAdvanceWeeklyStage = onBenchmarkAdvanceStage,
+            onCancelActiveWork = onBenchmarkCancelActiveWork,
+            onScreenStopOrLeave = onBenchmarkScreenStopOrLeave,
         )
 
         AppTab.PROGRESS -> PlaceholderScreen(

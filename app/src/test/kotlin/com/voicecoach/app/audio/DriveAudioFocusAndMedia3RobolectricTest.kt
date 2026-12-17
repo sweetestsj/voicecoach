@@ -58,18 +58,63 @@ class DriveAudioFocusAndMedia3RobolectricTest {
     }
 
     @Test
-    fun manifestNeverDeclaresRecordAudioInDriveModePhase() {
+    fun manifestDeclaresRecordAudioForParkedBenchmarkWhileDriveModeNeverOpensMic() {
         val pkgInfo = app.packageManager.getPackageInfo(
             app.packageName,
             PackageManager.GET_PERMISSIONS,
         )
         val permissions = pkgInfo.requestedPermissions?.toList().orEmpty()
-        assertFalse(
-            "Drive Mode phase must not request RECORD_AUDIO",
-            permissions.contains(Manifest.permission.RECORD_AUDIO),
-        )
+        assertTrue(permissions.contains(Manifest.permission.RECORD_AUDIO))
         assertTrue(permissions.contains(Manifest.permission.FOREGROUND_SERVICE))
         assertTrue(permissions.contains(Manifest.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK))
+
+        var micOpened = false
+        var clipOpened = false
+        val coordinator = buildBlockingCoordinator(
+            TestScope(StandardTestDispatcher()),
+            StandardTestDispatcher(),
+        )
+        val container = AppContainer(
+            themeStore = SharedPreferencesThemePreferenceStore(app),
+            ioDispatcher = UnconfinedTestDispatcher(),
+            driveStore = InMemoryDrivePreferenceStore(),
+            driveCoordinatorOverride = coordinator,
+            micPitchSourceFactory = {
+                object : com.voicecoach.app.mic.MicPitchSource {
+                    override val sampleRateHz: Int = 44_100
+                    override fun pitchFrames(): kotlinx.coroutines.flow.Flow<com.voicecoach.core.pitch.PitchFrameResult> {
+                        micOpened = true
+                        return kotlinx.coroutines.flow.emptyFlow()
+                    }
+
+                    override fun stop() = Unit
+                }
+            },
+            voiceClipRecorderFactory = {
+                object : com.voicecoach.app.mic.VoiceClipRecorder {
+                    override suspend fun startRecording(clipId: String): Boolean {
+                        clipOpened = true
+                        return false
+                    }
+
+                    override suspend fun stopAndSave(): com.voicecoach.app.mic.ClipRecordingResult =
+                        com.voicecoach.app.mic.ClipRecordingResult.Cancelled
+
+                    override suspend fun cancelAndDelete() = Unit
+                }
+            },
+        )
+        app.setContainerForTesting(container)
+
+        assertTrue(coordinator.startRoutine(DailyRoutineSequencer.buildRoutine(level = 2)))
+        assertTrue(coordinator.skipNext())
+        assertTrue(coordinator.pause())
+        assertTrue(coordinator.resume())
+        assertTrue(coordinator.completeSession())
+        assertTrue(coordinator.submitVoiceFeel(VoiceFeel.FELT_FREE))
+        assertFalse("Drive Mode must never open MicPitchSource", micOpened)
+        assertFalse("Drive Mode must never open VoiceClipRecorder", clipOpened)
+        coordinator.release()
     }
 
     @Test
