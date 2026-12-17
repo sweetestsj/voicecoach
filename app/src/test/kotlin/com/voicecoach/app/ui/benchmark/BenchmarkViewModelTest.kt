@@ -413,11 +413,30 @@ class BenchmarkViewModelTest {
             assertTrue(secondReadEntered.await(5, TimeUnit.SECONDS))
 
             vm.startRangeCalibration()
-            pitchFlow.tryEmit(detector.detect(synthesizeHarmonicWave(NoteMath.midiToHz(43), 0.35), sampleRate))
-            Thread.sleep(20)
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.calibrationPhase == CalibrationPhase.CAPTURING_LOW && it.isListening }
+                }
+            }
+            mainTracker.awaitIdle()
+            assertTrue(pitchFlow.tryEmit(detector.detect(synthesizeHarmonicWave(NoteMath.midiToHz(43), 0.35), sampleRate)))
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.latestFrame?.nearestMidi == 43 }
+                }
+            }
             vm.lockLowNote()
-            pitchFlow.tryEmit(detector.detect(synthesizeHarmonicWave(NoteMath.midiToHz(67), 0.35), sampleRate))
-            Thread.sleep(20)
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.calibrationPhase == CalibrationPhase.CAPTURING_HIGH }
+                }
+            }
+            assertTrue(pitchFlow.tryEmit(detector.detect(synthesizeHarmonicWave(NoteMath.midiToHz(67), 0.35), sampleRate)))
+            runBlocking {
+                withTimeout(5_000) {
+                    vm.uiState.first { it.latestFrame?.nearestMidi == 67 }
+                }
+            }
             vm.lockHighNoteAndSave()
 
             allowSecondReadReturn.countDown()

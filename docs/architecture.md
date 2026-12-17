@@ -24,7 +24,12 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
   │   ├── ScaleAccuracyAnalyzer.kt     5-tone scale average/per-note cents error analyzer
   │   ├── SustainedHoldAnalyzer.kt     5s hold `% on-pitch stability`, onset scoop & late flat drift analyzer
   │   └── StrainGuardAnalyzer.kt       Clean Top Note RMS dB Strain Guard (`+8.0 dB` default ceiling)
-  └── progress/   [Phase 3a] Today vs. 30/90d comparison, rule-based progression, spoken intro, JSON backup schema
+  ├── progress/
+  │   ├── ProgressModels.kt           `@Serializable DailySessionRecord`, `BenchmarkHistoryRecord`, `ComparisonWindow`
+  │   ├── ProgressComparisonEngine.kt Deterministic Today vs. 30d/90d/All-Time deltas, UTC streaks, & A/B clip pairs
+  │   ├── ProgressionEngine.kt        Rule-based tolerance (`±35→20→12¢`), Lv 1–5 unlock, +1 semitone nudge, SOVT trim
+  │   ├── SpokenCoachIntroGenerator.kt Crisp <=35-word ~10s spoken intro summarizing 30d delta & today's top note
+  │   └── VoiceCoachBackupCodec.kt    Versioned JSON backup (`schemaVersion = 2`), V1 migration, strictly fail-closed parser
 
 :app (Thin Android Shell — Kotlin + Jetpack Compose Material 3, minSdk 26 / targetSdk 35 / compileSdk 35)
   ├── VoiceCoachApplication.kt  App container wiring audio/TTS/AudioFocus/mic/clip/profile stores + test injection hook
@@ -78,10 +83,13 @@ VoiceCoach enforces a strict module boundary between deterministic domain logic 
 - Stage 4 of the Weekly Benchmark Check stops `AudioRecordMicPitchSource` cleanly **before** opening `MediaRecorderClipRecorder`, uses an idempotent `isFinalizingStage4` guard against double-tapping Finish, and preserves live ribbon state while allowing fail-closed benchmark completion if recording fails; `BenchmarkViewModel.lockLowNote()` clears `latestFrame` and `pitchTrace` before `CAPTURING_HIGH` so low-note frames cannot bleed into high-note calibration.
 - `DriveViewModel` and `DriveMediaSessionService` automatically synchronize calibrated `VocalRange` updates from `VocalProfilePreferenceStore` (defaulting to `A2..E4` until calibrated) without flashing uncalibrated ranges on cold launch.
 
+- `ProgressComparisonEngine`, `ProgressionEngine`, `SpokenCoachIntroGenerator`, and `VoiceCoachBackupCodec` are 100% deterministic with injected `nowEpochMs` (zero wall-clock calls), strictly bounded payload/record caps, V1 legacy schema migration, and fail-closed JSON decoding (`BackupDecodeResult.Failure`) that never throws on malformed, non-finite, oversized, or unsupported future-version inputs.
+
 ## Status
 - **Phase 1a (Implemented):** Multi-module `:core` + `:app` Gradle Kotlin DSL scaffold, glare-free Dark/Warm Light theme shell, `LocalReducedMotion` awareness, 3-tab navigation shell, and GitHub Actions CI.
 - **Phase 1b (Implemented):** Pure `:core` music math (`NoteMath`, `VocalRange`, `VoiceFeel`), 4-round `DailyRoutineSequencer`, deterministic `WarmPianoSynth`, and `gen++`-guarded `DriveSessionStateMachine`.
 - **Phase 1c (Implemented):** Thin Android audio-out PCM (`AudioTrackPcmPlayer`), offline `TextToSpeech` (`AndroidCoachTtsSpeaker`), `AndroidDriveAudioFocusController`, `DriveRoutinePlaybackCoordinator`, Media3 `DriveMediaSessionService` (`mediaPlayback` FGS + steering-wheel controls), and eyes-free `DriveModeScreen` + `DriveViewModel` with `FLAG_KEEP_SCREEN_ON` toggle and Post-Drive 1-Tap Check-In persistence.
 - **Phase 2a (Implemented):** Pure `:core` `YinPitchDetector` (`E2..C6`), `ScaleAccuracyAnalyzer`, `SustainedHoldAnalyzer` (stability %, onset scoop, flat drift), `StrainGuardAnalyzer` (RMS dB Clean Top Note guard), and dual-gen-guarded `BenchmarkCheckStateMachine`.
 - **Phase 2b (Implemented):** Parked `AudioRecordMicPitchSource`, `MediaRecorderClipRecorder` (AAC `.m4a`), `VocalProfilePreferenceStore`, `BenchmarkViewModel` (Range Calibration + 4-stage Benchmark Check), viewport-clamped `PitchRibbonCanvas`, and permission/lifecycle-guarded `BenchmarkScreen`.
-- **Phases 3a–4:** Tracked in GitHub Issues (`#6`–`#8`).
+- **Phase 3a (Implemented):** Pure `:core` `ProgressComparisonEngine` (30d/90d/All-Time deltas, UTC day streak, A/B clips), `ProgressionEngine` (`±35→20→12¢`, Lv 1–5, +1 semitone nudge, SOVT trim), `SpokenCoachIntroGenerator`, and `VoiceCoachBackupCodec` (V2 + V1 migration + fail-closed validation).
+- **Phases 3b–4:** Tracked in GitHub Issues (`#7`–`#8`).
