@@ -45,7 +45,7 @@ class DriveRoutinePlaybackCoordinator(
 
     fun startRoutine(plan: RoutinePlan): Boolean {
         val snapshotToPlay: DriveSessionState = synchronized(lock) {
-            if (released) return false
+            if (released || plan.steps.isEmpty()) return false
             stepPlaybackJob?.cancel()
             stepPlaybackJob = null
             pcmPlayer.stopImmediately()

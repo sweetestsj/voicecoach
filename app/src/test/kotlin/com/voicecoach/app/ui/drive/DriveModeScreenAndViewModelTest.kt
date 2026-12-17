@@ -258,6 +258,77 @@ class DriveModeScreenAndViewModelTest {
         }
 
     @Test
+    fun slowDriveStoreHoldsAntiFlashBackdropAndPreventsSafetyTrimBypassBeforeLoad() {
+        val ioExecutor = Executors.newFixedThreadPool(2)
+        val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+        val coordinator = buildPausableTestCoordinator()
+        val themeReadDone = CountDownLatch(1)
+        val allowDriveRead = CountDownLatch(1)
+
+        val fastThemeStore = object : com.voicecoach.app.data.ThemePreferenceStore {
+            override fun readThemeKey(): String {
+                themeReadDone.countDown()
+                return "dark"
+            }
+
+            override fun writeThemeKey(key: String) = Unit
+        }
+        val slowTiredDriveStore = object : DrivePreferenceStore {
+            override fun readLastVoiceFeelKey(): String {
+                assertTrue(allowDriveRead.await(5, TimeUnit.SECONDS))
+                return VoiceFeel.TIRED.storageKey
+            }
+
+            override fun writeLastVoiceFeelKey(key: String) = Unit
+        }
+
+        // Programmatic startSession() before DrivePreferenceStore loads must be ignored (no E4 bypass).
+        val guardVm = DriveViewModel(coordinator, slowTiredDriveStore, ioDispatcher = ioDispatcher)
+        assertFalse(guardVm.uiState.value.isLoaded)
+        guardVm.startSession()
+        assertEquals(DriveSessionStatus.IDLE, coordinator.state.value.status)
+
+        app.setContainerForTesting(
+            AppContainer(
+                themeStore = fastThemeStore,
+                ioDispatcher = ioDispatcher,
+                driveStore = slowTiredDriveStore,
+                driveCoordinatorOverride = coordinator,
+            ),
+        )
+
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use {
+                assertTrue(themeReadDone.await(5, TimeUnit.SECONDS))
+                composeRule.waitForIdle()
+
+                // Theme resolved immediately, yet anti-flash backdrop stays up while DrivePreferenceStore loads,
+                // preventing an unadapted E4 flash before D4 recovery resolves.
+                composeRule.onNodeWithTag("startup_loading_backdrop").assertIsDisplayed()
+                composeRule.onNodeWithTag("drive_target_note").assertDoesNotExist()
+
+                allowDriveRead.countDown()
+                composeRule.waitUntil(timeoutMillis = 5_000L) {
+                    runCatching {
+                        composeRule.onNodeWithTag("drive_recovery_badge").assertIsDisplayed()
+                        true
+                    }.getOrDefault(false)
+                }
+
+                composeRule.onNodeWithTag("drive_target_note").assertTextEquals("D4")
+                composeRule.onNodeWithTag("drive_primary_button").performClick()
+                assertEquals(DriveSessionStatus.ACTIVE, coordinator.state.value.status)
+                assertTrue(coordinator.state.value.routine?.isSovtRecoveryMode == true)
+                assertEquals(62, coordinator.state.value.routine?.effectiveRange?.highMidi) // D4
+            }
+        } finally {
+            allowDriveRead.countDown()
+            coordinator.release()
+            ioExecutor.shutdownNow()
+        }
+    }
+
+    @Test
     fun checkInWriteRaceAndReloadRacePreserveLatestVoiceFeelUnderMutexAndGenGuard() {
         val mainDelegate = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val ioDelegate = Executors.newFixedThreadPool(2).asCoroutineDispatcher()

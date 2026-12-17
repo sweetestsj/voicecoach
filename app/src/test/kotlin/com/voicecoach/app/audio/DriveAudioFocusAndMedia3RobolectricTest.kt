@@ -243,6 +243,110 @@ class DriveAudioFocusAndMedia3RobolectricTest {
         tts.speak("After release", fallbackDurationMs = 5_000L)
     }
 
+    @Test
+    fun concurrentSpeakAndPlayPcmWakeSupersededCallsAndInvalidSampleRateFailsClosed() = runTest {
+        val schedulerDispatcher = StandardTestDispatcher(testScheduler)
+        val player = AudioTrackPcmPlayer(
+            ioDispatcher = schedulerDispatcher,
+            trackFactory = { null },
+        )
+
+        // Invalid low/high sample rates fail closed in 0ms without entering fallback delay.
+        val beforeInvalidMs = testScheduler.currentTime
+        player.playPcm(ShortArray(1_000), sampleRateHz = 1)
+        player.playPcm(ShortArray(1_000), sampleRateHz = 7_999)
+        player.playPcm(ShortArray(1_000), sampleRateHz = 200_000)
+        assertEquals(beforeInvalidMs, testScheduler.currentTime)
+
+        // Concurrent playPcm supersedes the prior call immediately without waiting for 1s fallback.
+        val pcmJob1 = launch { player.playPcm(ShortArray(8_000), sampleRateHz = 8_000) }
+        runCurrent()
+        assertFalse(pcmJob1.isCompleted)
+
+        val pcmJob2 = launch { player.playPcm(ShortArray(8_000), sampleRateHz = 8_000) }
+        runCurrent()
+        assertTrue("Superseded playPcm call must complete immediately", pcmJob1.isCompleted)
+        assertFalse(pcmJob2.isCompleted)
+
+        player.stopImmediately()
+        runCurrent()
+        assertTrue(pcmJob2.isCompleted)
+        player.release()
+
+        // Concurrent speak() supersedes prior call both during init wait and during fallback wait.
+        val tts = AndroidCoachTtsSpeaker(app)
+        val speakJob1 = launch { tts.speak("First cue", fallbackDurationMs = 10_000L) }
+        advanceTimeBy(50L)
+        assertFalse(speakJob1.isCompleted)
+
+        val speakJob2 = launch { tts.speak("Second cue", fallbackDurationMs = 10_000L) }
+        runCurrent()
+        assertTrue("Superseded speak() during init wait must complete immediately", speakJob1.isCompleted)
+        assertFalse(speakJob2.isCompleted)
+
+        // Advance past init timeout into delayFallback, then supersede with a third call.
+        advanceTimeBy(2_000L)
+        assertFalse(speakJob2.isCompleted)
+        val speakJob3 = launch { tts.speak("Third cue", fallbackDurationMs = 10_000L) }
+        runCurrent()
+        assertTrue("Superseded speak() during fallback must complete immediately", speakJob2.isCompleted)
+        assertFalse(speakJob3.isCompleted)
+
+        tts.stopImmediately()
+        runCurrent()
+        assertTrue(speakJob3.isCompleted)
+        tts.release()
+    }
+
+    @Test
+    fun media3PlayFromCompletedHonorsPendingInMemorySelectedVoiceFeelBeforeStoreFlushes() {
+        val testDispatcher = StandardTestDispatcher()
+        val testScope = TestScope(testDispatcher)
+        val coordinator = buildBlockingCoordinator(testScope, testDispatcher)
+        // DrivePreferenceStore still has null (simulating un-flushed async check-in write).
+        val unFlushedStore = InMemoryDrivePreferenceStore(lastFeelKey = null)
+
+        val container = AppContainer(
+            themeStore = SharedPreferencesThemePreferenceStore(app),
+            ioDispatcher = UnconfinedTestDispatcher(),
+            driveStore = unFlushedStore,
+            driveCoordinatorOverride = coordinator,
+        )
+        app.setContainerForTesting(container)
+
+        val serviceController = Robolectric.buildService(DriveMediaSessionService::class.java).create()
+        val service = serviceController.get()
+        try {
+            val controllerInfo = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+                app.packageName,
+                Process.myPid(),
+                Process.myUid(),
+                1,
+                1,
+                true,
+                Bundle.EMPTY,
+            )
+            val session = service.onGetSession(controllerInfo)!!
+            val sessionPlayer = session.player as DriveMediaSessionPlayer
+
+            assertTrue(coordinator.startRoutine(DailyRoutineSequencer.buildRoutine(level = 1)))
+            assertTrue(coordinator.completeSession())
+            assertTrue(coordinator.submitVoiceFeel(VoiceFeel.TIRED))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(Player.STATE_ENDED, sessionPlayer.playbackState)
+
+            // Steering-wheel play() from COMPLETED must pick up in-memory TIRED -> D4 recovery.
+            sessionPlayer.play()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(DriveSessionStatus.ACTIVE, coordinator.state.value.status)
+            assertTrue(coordinator.state.value.routine?.isSovtRecoveryMode == true)
+            assertEquals(62, coordinator.state.value.routine?.effectiveRange?.highMidi) // D4
+        } finally {
+            serviceController.destroy()
+            coordinator.release()
+        }
+    }
+
     private fun buildBlockingCoordinator(
         scope: TestScope,
         dispatcher: CoroutineDispatcher,

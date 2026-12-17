@@ -235,7 +235,8 @@ class DriveMediaSessionService : MediaSessionService() {
             looper = Looper.getMainLooper(),
             coordinator = coordinator,
             startDefaultRoutine = {
-                val priorFeel = VoiceFeel.fromStorageKey(container.driveStore.readLastVoiceFeelKey())
+                val priorFeel = coordinator.state.value.selectedVoiceFeel
+                    ?: VoiceFeel.fromStorageKey(container.driveStore.readLastVoiceFeelKey())
                 val plan = DailyRoutineSequencer.buildRoutine(priorVoiceFeel = priorFeel)
                 coordinator.startRoutine(plan)
             },

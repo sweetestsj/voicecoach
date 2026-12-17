@@ -208,6 +208,7 @@ fun DriveModeScreen(
             DriveSessionStatus.IDLE -> {
                 Button(
                     onClick = onStartSession,
+                    enabled = uiState.isLoaded,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 68.dp)

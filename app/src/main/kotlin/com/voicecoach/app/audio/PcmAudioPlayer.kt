@@ -30,10 +30,20 @@ interface PcmAudioPlayer {
  * [AudioTrack]-backed 16-bit PCM player using `USAGE_MEDIA` / `CONTENT_TYPE_MUSIC` for
  * stereo Bluetooth A2DP compatibility, smooth AudioFocus ducking, and fail-closed safety.
  */
-class AudioTrackPcmPlayer(
+class AudioTrackPcmPlayer internal constructor(
     override val sampleRateHz: Int = WarmPianoSynth.DEFAULT_SAMPLE_RATE_HZ,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val trackFactory: ((Int) -> AudioTrack?)?,
 ) : PcmAudioPlayer {
+
+    constructor(
+        sampleRateHz: Int = WarmPianoSynth.DEFAULT_SAMPLE_RATE_HZ,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) : this(
+        sampleRateHz = sampleRateHz,
+        ioDispatcher = ioDispatcher,
+        trackFactory = null,
+    )
 
     private class TrackHandle(val track: AudioTrack) {
         var released: Boolean = false
@@ -57,29 +67,51 @@ class AudioTrackPcmPlayer(
     override fun setVolume(volume: Float) {
         if (!volume.isFinite()) return
         val clamped = volume.coerceIn(0.0f, 1.0f)
-        currentVolume = clamped
-        synchronized(trackLock) {
-            val handle = activeHandle
-            if (handle != null) {
-                synchronized(handle) {
-                    if (!handle.released) {
-                        runCatching { handle.track.setVolume(clamped) }
-                    }
+        val handle = synchronized(trackLock) {
+            currentVolume = clamped
+            activeHandle
+        }
+        if (handle != null) {
+            synchronized(handle) {
+                if (!handle.released) {
+                    runCatching { handle.track.setVolume(clamped) }
                 }
             }
         }
     }
 
     override suspend fun playPcm(samples: ShortArray, sampleRateHz: Int) {
-        if (released || samples.isEmpty() || sampleRateHz <= 0) return
-        val token = playGeneration.next()
+        if (released ||
+            samples.isEmpty() ||
+            sampleRateHz !in WarmPianoSynth.MIN_SAMPLE_RATE_HZ..WarmPianoSynth.MAX_SAMPLE_RATE_HZ
+        ) {
+            return
+        }
+
+        val token: Long
+        val supersededHandle: TrackHandle?
+        val supersededCompletion: CompletableDeferred<Unit>?
+        synchronized(trackLock) {
+            if (released) return
+            token = playGeneration.next()
+            supersededHandle = activeHandle
+            supersededCompletion = activeCompletion
+            activeHandle = null
+            activeCompletion = null
+        }
+        supersededCompletion?.complete(Unit)
+        supersededHandle?.let(::stopTrackSafely)
 
         withContext(ioDispatcher) {
             var handle: TrackHandle? = null
             val completion = CompletableDeferred<Unit>()
             try {
                 val expectedDurationMs = (samples.size.toLong() * 1_000L) / sampleRateHz.toLong()
-                val createdTrack = createAudioTrack(sampleRateHz)
+                val createdTrack = if (trackFactory != null) {
+                    runCatching { trackFactory.invoke(sampleRateHz) }.getOrNull()
+                } else {
+                    createAudioTrack(sampleRateHz)
+                }
                 if (createdTrack == null) {
                     // Fail closed gracefully with a cancellable timed delay so unavailable audio
                     // hardware does not zip an entire 15-minute routine to COMPLETED in milliseconds.
@@ -89,38 +121,51 @@ class AudioTrackPcmPlayer(
                 val newHandle = TrackHandle(createdTrack)
                 handle = newHandle
 
+                val prevHandle: TrackHandle?
+                val prevCompletion: CompletableDeferred<Unit>?
+                val mainHandler = runCatching {
+                    Looper.getMainLooper()?.let { Handler(it) }
+                }.getOrNull()
+                val startedVolume: Float
                 synchronized(trackLock) {
                     if (released || !playGeneration.isCurrent(token)) {
                         releaseTrackSafely(newHandle)
                         handle = null
                         return@withContext
                     }
+                    prevHandle = activeHandle?.takeIf { it !== newHandle }
+                    prevCompletion = activeCompletion?.takeIf { it !== completion }
                     activeHandle = newHandle
                     activeCompletion = completion
-                    val mainHandler = runCatching {
-                        Looper.getMainLooper()?.let { Handler(it) }
-                    }.getOrNull()
-                    runCatching {
-                        createdTrack.setVolume(currentVolume)
-                        createdTrack.setNotificationMarkerPosition(samples.size)
-                        createdTrack.setPlaybackPositionUpdateListener(
-                            object : AudioTrack.OnPlaybackPositionUpdateListener {
-                                override fun onMarkerReached(t: AudioTrack?) {
-                                    completion.complete(Unit)
-                                }
+                    startedVolume = currentVolume
+                }
+                prevCompletion?.complete(Unit)
+                prevHandle?.let(::stopTrackSafely)
 
-                                override fun onPeriodicNotification(t: AudioTrack?) = Unit
-                            },
-                            mainHandler,
-                        )
-                        createdTrack.play()
-                    }.onFailure {
-                        activeHandle = null
-                        activeCompletion = null
-                        releaseTrackSafely(newHandle)
-                        handle = null
-                        return@withContext
+                val playbackStarted = runCatching {
+                    createdTrack.setVolume(startedVolume)
+                    createdTrack.setNotificationMarkerPosition(samples.size)
+                    createdTrack.setPlaybackPositionUpdateListener(
+                        object : AudioTrack.OnPlaybackPositionUpdateListener {
+                            override fun onMarkerReached(t: AudioTrack?) {
+                                completion.complete(Unit)
+                            }
+
+                            override fun onPeriodicNotification(t: AudioTrack?) = Unit
+                        },
+                        mainHandler,
+                    )
+                    createdTrack.play()
+                }.isSuccess
+
+                if (!playbackStarted) {
+                    synchronized(trackLock) {
+                        if (activeHandle === newHandle) activeHandle = null
+                        if (activeCompletion === completion) activeCompletion = null
                     }
+                    releaseTrackSafely(newHandle)
+                    handle = null
+                    return@withContext
                 }
 
                 val chunkSize = CHUNK_SAMPLES
@@ -163,27 +208,17 @@ class AudioTrackPcmPlayer(
     }
 
     override fun stopImmediately() {
-        playGeneration.next()
         val handleToStop: TrackHandle?
         val completionToWake: CompletableDeferred<Unit>?
         synchronized(trackLock) {
+            playGeneration.next()
             handleToStop = activeHandle
             completionToWake = activeCompletion
             activeHandle = null
             activeCompletion = null
         }
         completionToWake?.complete(Unit)
-        if (handleToStop != null) {
-            synchronized(handleToStop) {
-                if (!handleToStop.released) {
-                    runCatching {
-                        handleToStop.track.pause()
-                        handleToStop.track.flush()
-                        handleToStop.track.stop()
-                    }
-                }
-            }
-        }
+        handleToStop?.let(::stopTrackSafely)
     }
 
     override fun release() {
@@ -198,12 +233,27 @@ class AudioTrackPcmPlayer(
     ) {
         val safeDelayMs = expectedDurationMs.coerceIn(0L, MAX_FALLBACK_DELAY_MS)
         if (safeDelayMs <= 0L) return
+        val supersededCompletion: CompletableDeferred<Unit>?
         synchronized(trackLock) {
             if (released || !playGeneration.isCurrent(token)) return
+            supersededCompletion = activeCompletion?.takeIf { it !== completion }
             activeCompletion = completion
         }
+        supersededCompletion?.complete(Unit)
         withTimeoutOrNull(safeDelayMs) {
             completion.await()
+        }
+    }
+
+    private fun stopTrackSafely(handle: TrackHandle) {
+        synchronized(handle) {
+            if (!handle.released) {
+                runCatching {
+                    handle.track.pause()
+                    handle.track.flush()
+                    handle.track.stop()
+                }
+            }
         }
     }
 

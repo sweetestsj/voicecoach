@@ -113,6 +113,55 @@ class DriveRoutinePlaybackCoordinatorTest {
     }
 
     @Test
+    fun startRoutineWithEmptyPlanWhileActiveFailsClosedWithoutInterruptingAudio() {
+        val dispatcher = StandardTestDispatcher()
+        val scope = TestScope(dispatcher)
+        val step0Gate = CompletableDeferred<Unit>()
+        val pcmPlayer = FakePcmAudioPlayer(blockPlayDeferred = step0Gate)
+        val ttsSpeaker = FakeCoachTtsSpeaker()
+
+        val coordinator = DriveRoutinePlaybackCoordinator(
+            pcmPlayer = pcmPlayer,
+            ttsSpeaker = ttsSpeaker,
+            focusControllerFactory = { FakeDriveAudioFocusController(it) },
+            scope = scope,
+            synthDispatcher = dispatcher,
+            sampleRateHz = 8_000,
+        )
+
+        val fullPlan = DailyRoutineSequencer.buildRoutine(level = 1)
+        val twoSteps = fullPlan.copy(steps = listOf(fullPlan.steps[2], fullPlan.steps[3]))
+        assertTrue(coordinator.startRoutine(twoSteps))
+        scope.runCurrent()
+
+        val activeState = coordinator.state.value
+        assertEquals(DriveSessionStatus.ACTIVE, activeState.status)
+        assertEquals(0, activeState.currentStepIndex)
+        assertEquals(1, pcmPlayer.playStartCount)
+        val pcmStopsBefore = pcmPlayer.stopCount
+        val ttsStopsBefore = ttsSpeaker.stopCount
+
+        val emptyPlan = fullPlan.copy(steps = emptyList())
+        assertFalse(coordinator.startRoutine(emptyPlan))
+
+        // Active playback state, tokens, and in-flight step job must remain completely untouched.
+        assertEquals(DriveSessionStatus.ACTIVE, coordinator.state.value.status)
+        assertEquals(activeState.sessionGeneration, coordinator.state.value.sessionGeneration)
+        assertEquals(activeState.stepGeneration, coordinator.state.value.stepGeneration)
+        assertEquals(pcmStopsBefore, pcmPlayer.stopCount)
+        assertEquals(ttsStopsBefore, ttsSpeaker.stopCount)
+
+        // Completing step 0's PCM gate still advances naturally to step 1 (job was not cancelled).
+        pcmPlayer.blockPlayDeferred = CompletableDeferred()
+        step0Gate.complete(Unit)
+        scope.runCurrent()
+        assertEquals(1, coordinator.state.value.currentStepIndex)
+        assertEquals(2, pcmPlayer.playStartCount)
+
+        coordinator.release()
+    }
+
+    @Test
     fun pauseSkipNextAndSkipPrevCancelInFlightAudioAndRejectStaleAdvances() {
         val dispatcher = StandardTestDispatcher()
         val scope = TestScope(dispatcher)

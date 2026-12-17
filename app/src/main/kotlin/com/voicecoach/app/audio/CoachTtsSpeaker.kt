@@ -60,7 +60,22 @@ class AndroidCoachTtsSpeaker(
         val safeText = text.trim()
         if (released || safeText.isEmpty()) return
 
-        val token = utteranceGen.next()
+        val token: Long
+        val supersededSignal: CompletableDeferred<Unit>?
+        val engineToStop: TextToSpeech?
+        synchronized(lock) {
+            if (released) return
+            token = utteranceGen.next()
+            supersededSignal = activeUtteranceDone
+            activeUtteranceId = null
+            activeUtteranceDone = null
+            engineToStop = if (supersededSignal != null) tts else null
+        }
+        supersededSignal?.complete(Unit)
+        if (engineToStop != null) {
+            runCatching { engineToStop.stop() }
+        }
+
         ensureInitialized()
 
         val initStopSignal = CompletableDeferred<Unit>()
@@ -68,12 +83,11 @@ class AndroidCoachTtsSpeaker(
         val ready = if (initDeferred.isCompleted) {
             initDeferred.await()
         } else {
-            synchronized(lock) {
-                if (released || !utteranceGen.isCurrent(token)) {
-                    return
-                }
-                activeUtteranceId = initId
-                activeUtteranceDone = initStopSignal
+            val installed = synchronized(lock) {
+                installActiveSignalLocked(initId, initStopSignal, token)
+            }
+            if (!installed) {
+                return
             }
             try {
                 withTimeoutOrNull(INIT_TIMEOUT_MS) {
@@ -102,12 +116,11 @@ class AndroidCoachTtsSpeaker(
 
         val utteranceId = "vc_tts_$token"
         val doneSignal = CompletableDeferred<Unit>()
-        synchronized(lock) {
-            if (released || !utteranceGen.isCurrent(token)) {
-                return
-            }
-            activeUtteranceId = utteranceId
-            activeUtteranceDone = doneSignal
+        val installed = synchronized(lock) {
+            installActiveSignalLocked(utteranceId, doneSignal, token)
+        }
+        if (!installed) {
+            return
         }
 
         val params = Bundle().apply {
@@ -143,10 +156,10 @@ class AndroidCoachTtsSpeaker(
     }
 
     override fun stopImmediately() {
-        utteranceGen.next()
         val pending: CompletableDeferred<Unit>?
         val engine: TextToSpeech?
         synchronized(lock) {
+            utteranceGen.next()
             activeUtteranceId = null
             pending = activeUtteranceDone
             activeUtteranceDone = null
@@ -244,6 +257,23 @@ class AndroidCoachTtsSpeaker(
         }
     }
 
+    private fun installActiveSignalLocked(
+        id: String,
+        signal: CompletableDeferred<Unit>,
+        token: Long,
+    ): Boolean {
+        if (released || !utteranceGen.isCurrent(token)) {
+            return false
+        }
+        val previous = activeUtteranceDone
+        if (previous != null && previous !== signal) {
+            previous.complete(Unit)
+        }
+        activeUtteranceId = id
+        activeUtteranceDone = signal
+        return true
+    }
+
     private fun completeUtterance(utteranceId: String?) {
         if (utteranceId == null) return
         synchronized(lock) {
@@ -270,11 +300,10 @@ class AndroidCoachTtsSpeaker(
         if (safeDelay <= 0L) return
         val fallbackSignal = CompletableDeferred<Unit>()
         val fallbackId = "vc_fallback_$token"
-        synchronized(lock) {
-            if (released || !utteranceGen.isCurrent(token)) return
-            activeUtteranceId = fallbackId
-            activeUtteranceDone = fallbackSignal
+        val installed = synchronized(lock) {
+            installActiveSignalLocked(fallbackId, fallbackSignal, token)
         }
+        if (!installed) return
         try {
             withTimeoutOrNull(safeDelay) {
                 fallbackSignal.await()

@@ -60,7 +60,7 @@ fun VoiceCoachApp(
     onSelectTab: (AppTab) -> Unit,
     onToggleTheme: () -> Unit,
     modifier: Modifier = Modifier,
-    driveUiState: DriveUiState = DriveUiState(),
+    driveUiState: DriveUiState = DriveUiState(isLoaded = true),
     onDriveStart: () -> Unit = {},
     onDriveTogglePlayPause: () -> Unit = {},
     onDriveSkipPrev: () -> Unit = {},
@@ -69,7 +69,7 @@ fun VoiceCoachApp(
     onDriveSubmitVoiceFeel: (VoiceFeel) -> Unit = {},
     onDriveToggleKeepScreenOn: () -> Unit = {},
 ) {
-    if (!uiState.isSettingsLoaded) {
+    if (!uiState.isSettingsLoaded || !driveUiState.isLoaded) {
         Box(
             modifier = modifier
                 .fillMaxSize()

@@ -119,6 +119,7 @@ class DriveViewModel(
 
     fun startSession() {
         val snapshot = _uiState.value
+        if (!snapshot.isLoaded) return
         val plan = DailyRoutineSequencer.buildRoutine(
             range = snapshot.baseRange,
             level = snapshot.level,
