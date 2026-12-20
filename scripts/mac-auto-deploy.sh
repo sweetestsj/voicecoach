@@ -23,7 +23,8 @@ if [[ ! -e "$REPO_DIR/.git" ]] || ! git -C "$REPO_DIR" rev-parse --is-inside-wor
   exit 0
 fi
 
-if [[ -z "${BRANCH// /}" || "$BRANCH" == -* || "$BRANCH" =~ [[:space:]] ]]; then
+if [[ -z "${BRANCH// /}" || "$BRANCH" == -* || "$BRANCH" == +* || "$BRANCH" == *:* || "$BRANCH" =~ [[:space:]] ]] \
+  || ! git -C "$REPO_DIR" check-ref-format --branch "$BRANCH" >/dev/null 2>&1; then
   log "Invalid VOICECOACH_BRANCH ($BRANCH); skipping."
   exit 0
 fi
@@ -32,6 +33,13 @@ if ! "$DOCKER_BIN" info >/dev/null 2>&1; then
   log "Docker daemon is not ready yet; skipping."
   exit 0
 fi
+
+# Normalize LOCK_DIR to an absolute path before cd "$REPO_DIR" so the EXIT trap
+# always removes the exact directory created.
+case "$LOCK_DIR" in
+  /*) ;;
+  *) LOCK_DIR="$PWD/$LOCK_DIR" ;;
+esac
 
 # Atomic non-blocking lock; register cleanup trap only after acquiring ownership
 # so concurrent ticks that exit early never remove another tick's lock.

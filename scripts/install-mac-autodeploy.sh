@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Bash 5.2+ defaults patsub_replacement on, which expands `&` in `${s//</&lt;}` to the matched char.
+shopt -u patsub_replacement 2>/dev/null || true
 
 LABEL="${VOICECOACH_LAUNCHD_LABEL:-com.voicecoach.autodeploy}"
 REPO_DIR="${VOICECOACH_REPO_DIR:-$HOME/projects/voicecoach}"

@@ -13,8 +13,9 @@ const AUTO_DEPLOY_SCRIPT = path.join(REPO_ROOT, 'scripts', 'mac-auto-deploy.sh')
 const INSTALL_SCRIPT = path.join(REPO_ROOT, 'scripts', 'install-mac-autodeploy.sh');
 const COMPOSE_FILE = path.join(REPO_ROOT, 'docker-compose.yml');
 
-function runBash(scriptPath, args = [], env = {}) {
+function runBash(scriptPath, args = [], env = {}, cwd = undefined) {
   return spawnSync('bash', [scriptPath, ...args], {
+    cwd,
     env: {
       ...process.env,
       ...env,
@@ -62,7 +63,13 @@ test('auto-deploy scripts are executable, pass bash -n, and docker-compose prese
   const composeContent = await fs.readFile(COMPOSE_FILE, 'utf8');
   assert.match(composeContent, /"127\.0\.0\.1:\$\{VOICECOACH_PORT:-8765\}:8765"/);
   assert.match(composeContent, /GIT_SHA:\s*"\$\{VOICECOACH_GIT_SHA:-dev\}"/);
-  assert.match(composeContent, /VOICECOACH_GIT_SHA:\s*"\$\{VOICECOACH_GIT_SHA:-dev\}"/);
+  const envSectionMatch = composeContent.match(/environment:\n((?:[ \t]+[^\n]*\n)+)/);
+  assert.ok(envSectionMatch, 'Expected voicecoach environment block in docker-compose.yml');
+  assert.doesNotMatch(
+    envSectionMatch[1],
+    /VOICECOACH_GIT_SHA:/,
+    'environment must not override image-baked VOICECOACH_GIT_SHA back to dev',
+  );
 });
 
 test('mac-auto-deploy.sh exits 0 gracefully when repo dir is missing or not a git repository', async () => {
@@ -321,6 +328,150 @@ exit 0
       VOICECOACH_LAUNCHCTL: fakeLaunchctl,
     });
     assert.notEqual(missingScript.status, 0);
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mac-auto-deploy.sh cleans up relative VOICECOACH_LOCK_DIR after cd into REPO_DIR', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vc-autodeploy-rellock-'));
+  const bareDir = path.join(tmpDir, 'origin.git');
+  const workDir = path.join(tmpDir, 'work');
+  const callerCwd = path.join(tmpDir, 'caller-cwd');
+  const fakeDocker = path.join(tmpDir, 'docker');
+
+  await fs.mkdir(callerCwd, { recursive: true });
+  await writeExecutable(fakeDocker, '#!/usr/bin/env bash\nexit 0\n');
+
+  try {
+    await fs.mkdir(bareDir);
+    runGit(bareDir, ['init', '--bare', '-b', 'main']);
+    runGit(tmpDir, ['clone', bareDir, workDir]);
+    runGit(workDir, ['checkout', '-B', 'main']);
+    await fs.writeFile(path.join(workDir, 'README.md'), 'v1\n', 'utf8');
+    runGit(workDir, ['add', 'README.md']);
+    runGit(workDir, ['commit', '-m', 'initial commit']);
+    runGit(workDir, ['push', '-u', 'origin', 'main']);
+
+    const res = runBash(
+      AUTO_DEPLOY_SCRIPT,
+      [],
+      {
+        VOICECOACH_REPO_DIR: workDir,
+        VOICECOACH_BRANCH: 'main',
+        VOICECOACH_LOCK_DIR: 'my-rel.lock',
+        VOICECOACH_DOCKER_BIN: fakeDocker,
+      },
+      callerCwd,
+    );
+    assert.equal(res.status, 0, res.stderr);
+    await assert.rejects(() => fs.access(path.join(callerCwd, 'my-rel.lock')));
+    await assert.rejects(() => fs.access(path.join(workDir, 'my-rel.lock')));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mac-auto-deploy.sh rejects refspec injection and invalid VOICECOACH_BRANCH values without creating refs', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vc-autodeploy-refspec-'));
+  const bareDir = path.join(tmpDir, 'origin.git');
+  const workDir = path.join(tmpDir, 'work');
+  const pusherDir = path.join(tmpDir, 'pusher');
+  const dockerLog = path.join(tmpDir, 'docker.log');
+  const fakeDocker = path.join(tmpDir, 'docker');
+
+  await writeExecutable(
+    fakeDocker,
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${dockerLog}"
+exit 0
+`,
+  );
+
+  try {
+    await fs.mkdir(bareDir);
+    runGit(bareDir, ['init', '--bare', '-b', 'main']);
+    runGit(tmpDir, ['clone', bareDir, workDir]);
+    runGit(workDir, ['checkout', '-B', 'main']);
+    await fs.writeFile(path.join(workDir, 'README.md'), 'v1\n', 'utf8');
+    runGit(workDir, ['add', 'README.md']);
+    runGit(workDir, ['commit', '-m', 'initial commit']);
+    runGit(workDir, ['push', '-u', 'origin', 'main']);
+
+    runGit(tmpDir, ['clone', '-b', 'main', bareDir, pusherDir]);
+    await fs.writeFile(path.join(pusherDir, 'README.md'), 'v2\n', 'utf8');
+    runGit(pusherDir, ['add', 'README.md']);
+    runGit(pusherDir, ['commit', '-m', 'advance main']);
+    runGit(pusherDir, ['push', 'origin', 'main']);
+
+    for (const badBranch of ['+main:pwned-ref', 'main:other', '--evil', 'HEAD', 'a..b', 'main foo', '   ', '\t']) {
+      const res = runBash(AUTO_DEPLOY_SCRIPT, [], {
+        VOICECOACH_REPO_DIR: workDir,
+        VOICECOACH_BRANCH: badBranch,
+        VOICECOACH_LOCK_DIR: path.join(tmpDir, 'lock'),
+        VOICECOACH_DOCKER_BIN: fakeDocker,
+      });
+      assert.equal(res.status, 0, `Expected graceful exit 0 for branch=${badBranch}: ${res.stderr}`);
+      assert.match(res.stdout, /Invalid VOICECOACH_BRANCH/);
+    }
+
+    const pwnedCheck = spawnSync('git', ['-C', workDir, 'show-ref', '--verify', 'refs/heads/pwned-ref'], {
+      encoding: 'utf8',
+    });
+    assert.notEqual(pwnedCheck.status, 0, 'refs/heads/pwned-ref must never be created');
+    await assert.rejects(() => fs.access(dockerLog));
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('install-mac-autodeploy.sh escapes all 5 XML special chars cleanly on Bash 5.2+ and produces valid plist XML', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vc-install-xml-'));
+  const fakeHome = path.join(tmpDir, 'home');
+  const weirdRepo = path.join(tmpDir, `repo&a<b>c"d'e`);
+  const scriptsDir = path.join(weirdRepo, 'scripts');
+  const weirdLabel = `com.voicecoach.a&b<c>d"e'f`;
+  const plistPath = path.join(fakeHome, 'Library', 'LaunchAgents', 'xml-test.plist');
+  const logPath = path.join(fakeHome, 'Library', 'Logs', `log&a<b>c"d'e.log`);
+  const fakeLaunchctl = path.join(tmpDir, 'launchctl');
+
+  await fs.mkdir(fakeHome, { recursive: true });
+  await fs.mkdir(scriptsDir, { recursive: true });
+  await writeExecutable(path.join(scriptsDir, 'mac-auto-deploy.sh'), '#!/usr/bin/env bash\nexit 0\n');
+  await writeExecutable(fakeLaunchctl, '#!/usr/bin/env bash\nexit 0\n');
+
+  try {
+    const res = runBash(INSTALL_SCRIPT, [], {
+      HOME: fakeHome,
+      VOICECOACH_LAUNCHD_LABEL: weirdLabel,
+      VOICECOACH_REPO_DIR: weirdRepo,
+      VOICECOACH_PLIST_PATH: plistPath,
+      VOICECOACH_LOG_PATH: logPath,
+      VOICECOACH_LAUNCHCTL: fakeLaunchctl,
+    });
+    assert.equal(res.status, 0, res.stderr);
+
+    const plistXml = await fs.readFile(plistPath, 'utf8');
+    assert.ok(plistXml.includes('repo&amp;a&lt;b&gt;c&quot;d&apos;e'), `Bad XML escaping in:\n${plistXml}`);
+    assert.ok(plistXml.includes('com.voicecoach.a&amp;b&lt;c&gt;d&quot;e&apos;f'));
+    assert.ok(plistXml.includes('log&amp;a&lt;b&gt;c&quot;d&apos;e.log'));
+
+    // Parse with Python plistlib (strict expat XML parser) to guarantee valid Apple PropertyList XML.
+    const parsedRes = spawnSync(
+      'python3',
+      ['-c', 'import json, plistlib, sys; print(json.dumps(plistlib.loads(sys.stdin.buffer.read())))'],
+      { input: plistXml, encoding: 'utf8' },
+    );
+    assert.equal(parsedRes.status, 0, `plistlib XML validation failed: ${parsedRes.stderr}\n${plistXml}`);
+    const parsed = JSON.parse(parsedRes.stdout);
+    assert.equal(parsed.Label, weirdLabel);
+    assert.equal(parsed.WorkingDirectory, weirdRepo);
+    assert.deepEqual(parsed.ProgramArguments, ['/bin/bash', path.join(scriptsDir, 'mac-auto-deploy.sh')]);
+    assert.equal(parsed.StandardOutPath, logPath);
+    assert.equal(parsed.StandardErrorPath, logPath);
+    assert.equal(parsed.EnvironmentVariables.VOICECOACH_REPO_DIR, weirdRepo);
+    assert.equal(parsed.RunAtLoad, true);
+    assert.equal(parsed.StartInterval, 60);
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }

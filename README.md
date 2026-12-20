@@ -32,7 +32,7 @@ tailscale funnel --bg --set-path=/voicecoach http://127.0.0.1:8765/voicecoach
 - **Environment overrides:**
   - `VOICECOACH_PORT` (default `8765`): host loopback port mapped to container `:8765`.
   - `VOICECOACH_BASE_PATH` (default `/voicecoach`): URL prefix; the server handles both `${BASE_PATH}/*` and stripped `/*` paths cleanly (and `302`-redirects `/voicecoach` → `/voicecoach/` so all relative `./` assets resolve correctly).
-  - `VOICECOACH_GIT_SHA` (default `dev`): passed as Docker build arg `GIT_SHA` and runtime env, exposed as `gitSha` on `/voicecoach/healthz` and `/voicecoach/api/status` for deterministic post-merge live-site verification (e.g. `{"ok":true,"basePath":"/voicecoach","gitSha":"<sha>"}`).
+  - `VOICECOACH_GIT_SHA` (default `dev`): passed as Docker build arg `GIT_SHA` and baked into the image `ENV VOICECOACH_GIT_SHA` (not overridden at runtime by `docker-compose.yml`, so bare `docker compose up -d` preserves the built SHA), exposed as `gitSha` on `/voicecoach/healthz` and `/voicecoach/api/status` for deterministic post-merge live-site verification (e.g. `{"ok":true,"basePath":"/voicecoach","gitSha":"<sha>"}`).
 - **Mac mini LaunchAgent Auto-Deploy (60s poll, Colima-safe):**
   ```bash
   # Install (or idempotently refresh) the com.voicecoach.autodeploy LaunchAgent
