@@ -82,13 +82,15 @@ docker compose down
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm test
 
 # Assemble debug & minified release APKs to host app/build/outputs/apk/
-HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm build
+# (Use --build when updating an existing local voicecoach-android image)
+HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm --build build
 
 # Full Android verification: 109 tests + debug/release APKs + apksigner verify
 HOST_UID=$(id -u) HOST_GID=$(id -g) docker compose run --rm verify
 ```
 
 Notes:
+- Android task containers (`test`, `build`, `verify`) are pinned to `platform: linux/amd64` (`Dockerfile` + `x-android-base`) because AGP's Linux `aapt2` binary is `linux/amd64`-only; this enables Apple Silicon (`arm64`) Macs to build and test via Rosetta/QEMU while keeping `voicecoach` and `web-test` native multi-arch (`arm64` on Apple Silicon). Run `docker compose run --rm --build build` if updating an existing local image.
 - `HOST_UID=$(id -u) HOST_GID=$(id -g)` is recommended on Linux hosts whose user ID differs from `1000` (defaults to `1000:1000`) so `app/build/` and `.gradle/` outputs remain owned by your host user.
 - Optional `VOICECOACH_KEYSTORE_FILE`, `VOICECOACH_KEYSTORE_PASSWORD`, `VOICECOACH_KEY_ALIAS`, and `VOICECOACH_KEY_PASSWORD` default to empty (falling back to debug signing) and can be passed at runtime alongside a read-only keystore volume mount.
 
