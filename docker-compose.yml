@@ -23,6 +23,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      args:
+        GIT_SHA: "${VOICECOACH_GIT_SHA:-dev}"
     image: voicecoach-web:latest
     restart: unless-stopped
     ports:

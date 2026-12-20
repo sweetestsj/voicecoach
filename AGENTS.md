@@ -24,3 +24,10 @@
 ## 4. Merge Governance (Human-on-the-Loop by Default)
 - **Default:** `merger` (`flash`) automatically squash-merges each PR and deletes its branch **only** after verifying all 5 gates: (1) `OPEN` & non-draft, (2) `reviewer:approved` AND `qa:approved`, (3) zero `:changes` labels, (4) mergeable, (5) all required CI checks green. Then marks linked issue `status:done` and syncs local `main`.
 - **Opt-in Human-in-the-loop:** If the user says "hold for review" or "don't auto-merge", skip `merger` and present the approved, green-CI PR.
+
+## 5. Auto-Deploy + Auto-Merge + Live-Verification Discipline
+Every user-facing or server/deploy change follows one standing end-to-end loop:
+1. **Local verification first:** Run the relevant unit/integration tests (`node --test web/test/*.test.mjs`, `./gradlew :core:test :app:testDebugUnitTest --no-daemon`), `docker compose config -q`, and a local container check (`VOICECOACH_GIT_SHA=testsha123 docker compose up -d --build` → curl `/voicecoach/healthz` → `docker compose down`) before pushing.
+2. **PR + CI watch + auto-merge:** Open a non-draft PR with `Closes #<n>`, wait for Reviewer + Adversarial QA approval and all CI checks green, and squash-merge (`merger`) with branch deletion and local `main` sync (unless the user explicitly opted out).
+3. **Mandatory post-merge live-site polling:** After merging to `main`, poll the live deployed URL every `60s` for up to `30m` verifying **both** HTTP `200` **and** a change-specific proof (such as the merged commit SHA matching `gitSha` on `/voicecoach/healthz` and `/voicecoach/api/status`, or the new route/content being served).
+4. **Report only once live:** Do not report deployment complete until live-site verification passes; if the 30m poll expires or a check fails, report the exact status, logs, and blocker instead.

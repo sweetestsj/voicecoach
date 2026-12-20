@@ -32,7 +32,21 @@ tailscale funnel --bg --set-path=/voicecoach http://127.0.0.1:8765/voicecoach
 - **Environment overrides:**
   - `VOICECOACH_PORT` (default `8765`): host loopback port mapped to container `:8765`.
   - `VOICECOACH_BASE_PATH` (default `/voicecoach`): URL prefix; the server handles both `${BASE_PATH}/*` and stripped `/*` paths cleanly (and `302`-redirects `/voicecoach` → `/voicecoach/` so all relative `./` assets resolve correctly).
-- **Web Companion unit & HTTP server tests:**
+  - `VOICECOACH_GIT_SHA` (default `dev`): passed as Docker build arg `GIT_SHA` and baked into the image `ENV VOICECOACH_GIT_SHA` (not overridden at runtime by `docker-compose.yml`, so bare `docker compose up -d` preserves the built SHA), exposed as `gitSha` on `/voicecoach/healthz` and `/voicecoach/api/status` for deterministic post-merge live-site verification (e.g. `{"ok":true,"basePath":"/voicecoach","gitSha":"<sha>"}`).
+- **Mac mini LaunchAgent Auto-Deploy (60s poll, Colima-safe):**
+  ```bash
+  # Install (or idempotently refresh) the com.voicecoach.autodeploy LaunchAgent
+  cd ~/projects/voicecoach && git pull && bash scripts/install-mac-autodeploy.sh
+
+  # Inspect logs
+  tail -f ~/Library/Logs/voicecoach-autodeploy.log
+
+  # Uninstall cleanly
+  bash scripts/install-mac-autodeploy.sh --uninstall
+  ```
+  - Runs `scripts/mac-auto-deploy.sh` at load and every `60s` with a `launchd`-safe `PATH` (`/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`), exits `0` quietly if the repo/Docker daemon isn't ready yet or `HEAD == origin/main`, guards against overlapping ticks with an atomic lock directory (`/tmp/voicecoach-autodeploy.lock`), and on new commits runs `git pull --ff-only origin main`, exports `VOICECOACH_GIT_SHA=<deployed-sha>`, and runs `docker compose up -d --build --force-recreate`.
+  - Configurable overrides: `VOICECOACH_REPO_DIR` (`$HOME/projects/voicecoach`), `VOICECOACH_BRANCH` (`main`), `VOICECOACH_LOCK_DIR`, `VOICECOACH_DOCKER_BIN`, `VOICECOACH_LAUNCHD_LABEL` (`com.voicecoach.autodeploy`), `VOICECOACH_PLIST_PATH`, `VOICECOACH_LOG_PATH`, `VOICECOACH_LAUNCHCTL`.
+- **Web Companion unit, auto-deploy & HTTP server tests:**
   ```bash
   # Direct Node 22 run
   node --test web/test/*.test.mjs
