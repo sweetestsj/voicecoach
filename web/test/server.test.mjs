@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
-import { createVoiceCoachServer, sanitizeBasePath } from '../server.mjs';
+import { createVoiceCoachServer, sanitizeBasePath, sanitizeGitSha } from '../server.mjs';
 
 function rawHttpRequest(port, method, requestPath) {
   return new Promise((resolve, reject) => {
@@ -91,6 +91,7 @@ test('HTTP server serves /voicecoach/*, stripped /*, redirects /voicecoach -> /v
     assert.deepEqual(JSON.parse(healthPrefixed.body.toString('utf8')), {
       ok: true,
       basePath: '/voicecoach',
+      gitSha: 'dev',
     });
 
     const healthRoot = await rawHttpRequest(port, 'GET', '/healthz');
@@ -98,6 +99,7 @@ test('HTTP server serves /voicecoach/*, stripped /*, redirects /voicecoach -> /v
     assert.deepEqual(JSON.parse(healthRoot.body.toString('utf8')), {
       ok: true,
       basePath: '/voicecoach',
+      gitSha: 'dev',
     });
 
     const headHealth = await rawHttpRequest(port, 'HEAD', '/voicecoach/healthz');
@@ -109,6 +111,7 @@ test('HTTP server serves /voicecoach/*, stripped /*, redirects /voicecoach -> /v
     assert.deepEqual(JSON.parse(statusMissing.body.toString('utf8')), {
       ok: true,
       basePath: '/voicecoach',
+      gitSha: 'dev',
       apkAvailable: false,
       apkSizeBytes: 0,
     });
@@ -139,6 +142,7 @@ test('HTTP server streams Release APK when present and strictly rejects traversa
       assert.deepEqual(JSON.parse(statusRes.body.toString('utf8')), {
         ok: true,
         basePath: '/voicecoach',
+        gitSha: 'dev',
         apkAvailable: true,
         apkSizeBytes: apkPayload.length,
       });
@@ -188,6 +192,51 @@ test('HTTP server supports root basePath="" cleanly', async () => {
     assert.deepEqual(JSON.parse(healthRes.body.toString('utf8')), {
       ok: true,
       basePath: '',
+      gitSha: 'dev',
     });
   });
+});
+
+test('sanitizeGitSha fails closed and server exposes gitSha on healthz and api/status', async () => {
+  assert.equal(sanitizeGitSha(undefined), 'dev');
+  assert.equal(sanitizeGitSha(null), 'dev');
+  assert.equal(sanitizeGitSha(''), 'dev');
+  assert.equal(sanitizeGitSha('   '), 'dev');
+  assert.equal(sanitizeGitSha('abc1234'), 'abc1234');
+  assert.equal(sanitizeGitSha(' 0123456789abcdef0123456789abcdef01234567 '), '0123456789abcdef0123456789abcdef01234567');
+  assert.equal(sanitizeGitSha('v1.2.3-rc_1'), 'v1.2.3-rc_1');
+  assert.equal(sanitizeGitSha('bad sha with spaces'), 'dev');
+  assert.equal(sanitizeGitSha('<script>alert(1)</script>'), 'dev');
+  assert.equal(sanitizeGitSha('a'.repeat(65)), 'dev');
+
+  await withServer({ gitSha: 'deadbeef12345678' }, async (port) => {
+    for (const route of ['/voicecoach/healthz', '/healthz']) {
+      const res = await rawHttpRequest(port, 'GET', route);
+      assert.equal(res.status, 200);
+      assert.deepEqual(JSON.parse(res.body.toString('utf8')), {
+        ok: true,
+        basePath: '/voicecoach',
+        gitSha: 'deadbeef12345678',
+      });
+    }
+    const status = await rawHttpRequest(port, 'GET', '/voicecoach/api/status');
+    assert.equal(status.status, 200);
+    assert.equal(JSON.parse(status.body.toString('utf8')).gitSha, 'deadbeef12345678');
+  });
+
+  const previousSha = process.env.VOICECOACH_GIT_SHA;
+  process.env.VOICECOACH_GIT_SHA = 'envsha987654';
+  try {
+    await withServer({}, async (port) => {
+      const res = await rawHttpRequest(port, 'GET', '/voicecoach/healthz');
+      assert.equal(res.status, 200);
+      assert.equal(JSON.parse(res.body.toString('utf8')).gitSha, 'envsha987654');
+    });
+  } finally {
+    if (previousSha === undefined) {
+      delete process.env.VOICECOACH_GIT_SHA;
+    } else {
+      process.env.VOICECOACH_GIT_SHA = previousSha;
+    }
+  }
 });

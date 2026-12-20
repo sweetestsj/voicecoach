@@ -11,6 +11,7 @@ const DEFAULT_PORT = 8765;
 const DEFAULT_HOST = '0.0.0.0';
 const DEFAULT_BASE_PATH = '/voicecoach';
 const DEFAULT_APK_PATH = '/workspace/app/build/outputs/apk/release/app-release.apk';
+const DEFAULT_GIT_SHA = 'dev';
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -69,6 +70,26 @@ function sanitizePort(rawPort) {
     return parsed;
   }
   return DEFAULT_PORT;
+}
+
+/**
+ * Sanitizes build/deploy git SHA metadata for status and health responses.
+ * Fails closed to `"dev"` on non-strings, blanks, overlong values, or unsafe characters.
+ * @param {unknown} raw
+ * @returns {string}
+ */
+export function sanitizeGitSha(raw) {
+  if (typeof raw !== 'string') {
+    return DEFAULT_GIT_SHA;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 64) {
+    return DEFAULT_GIT_SHA;
+  }
+  if (!/^[A-Za-z0-9._-]+$/.test(trimmed)) {
+    return DEFAULT_GIT_SHA;
+  }
+  return trimmed;
 }
 
 function sendJson(res, statusCode, payload, method = 'GET') {
@@ -203,6 +224,7 @@ async function inspectApk(apkPath) {
  * @param {string} [options.apkPath]
  * @param {string} [options.publicDir]
  * @param {string} [options.coreDir]
+ * @param {string} [options.gitSha]
  * @returns {http.Server}
  */
 export function createVoiceCoachServer(options = {}) {
@@ -215,6 +237,9 @@ export function createVoiceCoachServer(options = {}) {
         : DEFAULT_HOST;
   const basePath = sanitizeBasePath(
     options.basePath !== undefined ? options.basePath : process.env.BASE_PATH,
+  );
+  const gitSha = sanitizeGitSha(
+    options.gitSha !== undefined ? options.gitSha : process.env.VOICECOACH_GIT_SHA,
   );
   const apkPath = path.resolve(
     typeof options.apkPath === 'string' && options.apkPath.trim().length > 0
@@ -290,7 +315,7 @@ export function createVoiceCoachServer(options = {}) {
     }
 
     if (routePath === '/healthz') {
-      sendJson(res, 200, { ok: true, basePath }, method);
+      sendJson(res, 200, { ok: true, basePath, gitSha }, method);
       return;
     }
 
@@ -302,6 +327,7 @@ export function createVoiceCoachServer(options = {}) {
         {
           ok: true,
           basePath,
+          gitSha,
           apkAvailable: apk.apkAvailable,
           apkSizeBytes: apk.apkSizeBytes,
         },
@@ -369,6 +395,7 @@ export function createVoiceCoachServer(options = {}) {
     port,
     host,
     basePath,
+    gitSha,
     apkPath,
     publicDir,
     coreDir,

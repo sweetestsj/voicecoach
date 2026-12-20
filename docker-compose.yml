@@ -23,6 +23,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.web
+      args:
+        GIT_SHA: "${VOICECOACH_GIT_SHA:-dev}"
     image: voicecoach-web:latest
     restart: unless-stopped
     ports:
@@ -31,6 +33,7 @@ services:
       PORT: "8765"
       BASE_PATH: "${VOICECOACH_BASE_PATH:-/voicecoach}"
       APK_PATH: "/apk/app-release.apk"
+      VOICECOACH_GIT_SHA: "${VOICECOACH_GIT_SHA:-dev}"
     volumes:
       - ./app/build/outputs/apk/release:/apk:ro
     healthcheck:

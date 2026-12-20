@@ -36,9 +36,10 @@
   - `ProgressViewModelTest` (4 tests): `DAYS_30`/`DAYS_90`/`ALL_TIME` window switching, rapid A/B clip toggle `gen++` stale-completion rejection, `onScreenStopOrLeave()` stop, SAF backup export/import banners, live `DriveViewModel` `ProgressionEngine` + `SpokenCoachIntroGenerator` integration, backup restore syncing `keepScreenOn` to `DriveViewModel` & resetting cleared range/benchmarks in `BenchmarkViewModel`, and `stopImmediateNonBlocking()` generation race regression.
   - `ProgressDashboardRobolectricTest` (2 tests): Room-backed delta cards, window tabs, A/B Voice Time Machine playback + tab-leave stop, SAF backup buttons, and slow Room startup anti-flash hold + disabled empty A/B buttons.
   - `VoiceCoachEndToEndIntegrationTest` (1 test): complete 5-step multi-day E2E journey across real `Room.inMemoryDatabaseBuilder` SQLite, Range Calibration (`G2..G4`) → zero-mic Drive Mode Media3 steering-wheel & `AudioFocus` handling, 3 `FELT_FREE` sessions (`+1` semitone nudge `G#4` + 10s Spoken Coach Intro), `TIRED` `-2` semitone SOVT recovery (`F4`), real `WarmPianoSynth` PCM → `YinPitchDetector` 4-stage Benchmark + Strain Guard + A/B Time Machine playback, and full JSON backup export → wipe → atomic restore fidelity.
-- **`web/test/*.test.mjs` — 14 tests (Node 22 `node --test`)**
+- **`web/test/*.test.mjs` — 20 tests (Node 22 `node --test`)**
   - `core.test.mjs` (10 tests): pure ES module unit tests for `MonotonicGeneration`, `BenchmarkFlowGuard` (`Start -> Cancel -> Start` & cross-mode async `getUserMedia` race regression), MIDI/Hz/cents/note parsing & fail-closed boundaries, `sanitizeVocalRange` & *passaggio*, 4-round `buildDailyRoutine` (Lv 3–5 Ear Checks + SOVT recovery), real synthesized waveforms piped into real YIN `detectPitch`, `ScaleAccuracy`/`SustainedHold`/`StrainGuard` analyzers, `ProgressComparisonEngine` + `ProgressionEngine` + `SpokenCoachIntroGenerator`, Android-compatible `VoiceCoachBackupV2` codec + V1 migration + fail-closed invalid JSON, and pure-core static isolation check (zero DOM/network/storage/Node imports).
-  - `server.test.mjs` (4 tests): `sanitizeBasePath`, real ephemeral port `0` HTTP tests covering `/voicecoach` `302` → `/voicecoach/`, `/voicecoach/` & `/` HTML relative assets, `/voicecoach/healthz` & `/healthz`, `/voicecoach/api/status`, `/voicecoach/src/core/music.mjs` `text/javascript` MIME, Release APK streaming & 404 when absent, `405` method guard, root `BASE_PATH=""`, and strict path-traversal rejection (`/%2e%2e/server.mjs`, `/voicecoach/../../../etc/passwd`, NUL byte).
+  - `server.test.mjs` (5 tests): `sanitizeBasePath`, `sanitizeGitSha` (fail-closed to `"dev"`), `VOICECOACH_GIT_SHA` env & option exposure on `/voicecoach/healthz`, `/healthz`, and `/voicecoach/api/status`, real ephemeral port `0` HTTP tests covering `/voicecoach` `302` → `/voicecoach/`, `/voicecoach/` & `/` HTML relative assets, `/voicecoach/src/core/music.mjs` `text/javascript` MIME, Release APK streaming & 404 when absent, `405` method guard, root `BASE_PATH=""`, and strict path-traversal rejection (`/%2e%2e/server.mjs`, `/voicecoach/../../../etc/passwd`, NUL byte).
+  - `autodeploy.test.mjs` (5 tests): executable bit & `bash -n` syntax checks on `scripts/mac-auto-deploy.sh` and `scripts/install-mac-autodeploy.sh`, `launchd` `PATH` export & `docker-compose.yml` loopback/`GIT_SHA` invariants, graceful exit `0` when repo is missing/non-git or `docker info` fails, quiet no-op when `HEAD == origin/main` & non-destructive active lock handling, real bare git remote fast-forward + `VOICECOACH_GIT_SHA` stamping + `docker compose up -d --build --force-recreate` via fake `docker` shim, and idempotent LaunchAgent plist install (XML escaping, `RunAtLoad`, `StartInterval 60`, `bootout`/`bootstrap`) + `--uninstall` + fail-closed invalid args/missing script checks.
 
 ## CI Determinism
 - No wall-clock sleeps or timing-dependent assertions; injectable dispatchers (`StandardTestDispatcher` / `UnconfinedTestDispatcher`) and deterministic `CountDownLatch` coordination fixtures only.
@@ -71,9 +72,10 @@ docker compose config -q
 # Run Web Companion pure core & HTTP server tests inside Docker
 docker compose run --rm web-test
 
-# Start ONLY the /voicecoach Web Companion container and verify live HTTP routes
-docker compose up -d --build
-curl -fsS http://127.0.0.1:8765/voicecoach/healthz
+# Start ONLY the /voicecoach Web Companion container and verify live HTTP routes + gitSha build marker
+VOICECOACH_GIT_SHA=testsha123 docker compose up -d --build
+curl -fsS --retry 10 --retry-all-errors --retry-delay 1 http://127.0.0.1:8765/voicecoach/healthz
+curl -fsS http://127.0.0.1:8765/voicecoach/api/status
 curl -fsS -I http://127.0.0.1:8765/voicecoach
 curl -fsS http://127.0.0.1:8765/voicecoach/ | head -n 5
 docker compose down
