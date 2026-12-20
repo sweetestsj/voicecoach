@@ -1,4 +1,5 @@
-FROM eclipse-temurin:21-jdk-jammy
+# AGP's Linux aapt2 binary is linux/amd64-only (runs via Rosetta/QEMU on arm64 hosts)
+FROM --platform=linux/amd64 eclipse-temurin:21-jdk-jammy
 
 ARG ANDROID_CMDLINE_TOOLS_URL=https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
 

@@ -57,7 +57,9 @@ Requires JDK 17+ (CI uses JDK 21) and Android SDK (`compileSdk = 35`, `minSdk = 
 ```
 
 ### Docker Compose (Reproducible Android Testing & Release APK Builds)
-Android task services (`test`, `build`, `verify`) belong to `profiles: ["android"]` so `docker compose up -d` starts **only** the `voicecoach` web service while `docker compose run --rm <task>` continues working without `--profile`:
+Android task services (`test`, `build`, `verify`) belong to `profiles: ["android"]` so `docker compose up -d` starts **only** the `voicecoach` web service while `docker compose run --rm <task>` continues working without `--profile`.
+
+- **Platform architecture (`arm64` Apple Silicon vs. `amd64`):** The Android build/test image (`Dockerfile` + `x-android-base` in `docker-compose.yml`) is pinned to `platform: linux/amd64` because AGP's Linux `aapt2` binary is `linux/amd64`-only (running seamlessly via Rosetta/QEMU on Apple Silicon Macs), while the `voicecoach` web service (`Dockerfile.web`) remains native multi-arch (`arm64` on Apple Silicon). If you already built an older local `voicecoach-android:latest` image, pass `--build` once (`docker compose run --rm --build build`) to rebuild it as `linux/amd64`.
 
 ```bash
 # Validate Compose configuration
@@ -67,7 +69,8 @@ docker compose config -q
 docker compose run --rm test
 
 # Assemble debug & minified release APKs into app/build/outputs/apk/
-docker compose run --rm build
+# (Add --build if updating an existing local voicecoach-android image)
+docker compose run --rm --build build
 
 # Run full tests, assemble debug & release APKs, and verify signature via apksigner
 docker compose run --rm verify

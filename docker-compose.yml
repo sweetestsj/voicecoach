@@ -1,6 +1,7 @@
 x-android-base: &android-base
   build: .
   image: voicecoach-android:latest
+  platform: linux/amd64
   profiles: ["android"]
   working_dir: /workspace
   user: "${HOST_UID:-1000}:${HOST_GID:-1000}"
